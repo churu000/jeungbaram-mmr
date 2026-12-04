@@ -811,14 +811,25 @@ class Updater:
         import base64
         import subprocess
         q = lambda p: p.replace("'", "''")
-        script = (f"$p={os.getpid()}; while(Get-Process -Id $p -ErrorAction SilentlyContinue){{Start-Sleep -Milliseconds 300}}; "
-                  f"Start-Sleep -Milliseconds 500; "
-                  f"Move-Item -Force -LiteralPath '{q(self.ready)}' -Destination '{q(sys.executable)}'; ")
+        exe, new, logf = q(sys.executable), q(self.ready), q(LOG_FILE)
+        # exe(onefile)는 '바깥 실행기'와 '안쪽 앱' 두 개로 돌아가서, 둘 다 완전히 꺼질 때까지 기다린 뒤 교체
+        script = (
+            f"$exe='{exe}'; $new='{new}'; $log='{logf}'; "
+            f"while(Get-Process -Id {os.getpid()} -ErrorAction SilentlyContinue){{Start-Sleep -Milliseconds 300}}; "
+            f"$pp=Get-Process -Id {os.getppid()} -ErrorAction SilentlyContinue; "
+            f"if($pp -and $pp.Path -eq $exe){{ while(Get-Process -Id {os.getppid()} -ErrorAction SilentlyContinue){{Start-Sleep -Milliseconds 300}} }}; "
+            f"$ok=$false; $err=''; "
+            f"for($n=0; $n -lt 60 -and -not $ok; $n++){{ try {{ Move-Item -Force -LiteralPath $new -Destination $exe -ErrorAction Stop; $ok=$true }} "
+            f"catch {{ $err=$_.Exception.Message; Start-Sleep -Milliseconds 500 }} }}; "
+            f"$msg = if($ok){{'업데이트 교체 성공'}} else {{'업데이트 교체 실패: ' + $err}}; "
+            f"Add-Content -LiteralPath $log -Value ('[' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '] ' + $msg) -Encoding UTF8; "
+        )
         if restart:
-            script += f"Start-Process -FilePath '{q(sys.executable)}'"
+            script += "Start-Process -FilePath $exe"
         enc = base64.b64encode(script.encode("utf-16-le")).decode()
         subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", enc],
                          creationflags=0x00000008 | 0x00000200)  # 앱과 분리해서 실행 (앱이 꺼져도 계속)
+        log(f"업데이트 교체 시작 (재시작={restart})")
         return True
 
     def apply_now(self):
