@@ -36,7 +36,7 @@ if not os.path.exists(DATA_FILE) and os.path.exists(_OLD_DATA):
         pass
 
 # ---- 자동 업데이트 설정 ----
-GITHUB_REPO = ""   # 예: "아이디/jeungbaram-mmr"  (깃허브 저장소를 만들면 채움)
+GITHUB_REPO = "churu000/jeungbaram-mmr"   # 새 버전을 받아올 깃허브 저장소
 UPDATE_CHECK_HOURS = 6
 
 
