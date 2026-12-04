@@ -734,6 +734,84 @@ def bring_existing_to_front():
 
 
 # ---------------------------------------------------------------- 자동 업데이트
+def _clean_env():
+    """exe에서 다른 exe를 실행할 때, 실행기 내부 설정이 넘어가지 않게 정리 (PyInstaller 권장 방식)"""
+    env = {k: v for k, v in os.environ.items() if not (k.startswith("_PYI") or k.startswith("_MEIPASS"))}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
+def _proc_path(pid):
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(1024)
+        if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return buf.value
+        return ""
+    finally:
+        k.CloseHandle(h)
+
+
+def _pid_alive(pid):
+    import ctypes
+    k = ctypes.windll.kernel32
+    h = k.OpenProcess(0x00100000, False, int(pid))  # SYNCHRONIZE
+    if not h:
+        return False
+    try:
+        return k.WaitForSingleObject(h, 0) == 0x102  # 아직 실행 중
+    finally:
+        k.CloseHandle(h)
+
+
+def run_update_mode():
+    """'JeungbaramMMR_new.exe --apply-update 대상경로 pid목록 restart' 로 실행됐을 때: 교체만 하고 끝"""
+    if "--apply-update" not in sys.argv:
+        return False
+    import shutil
+    import subprocess
+    i = sys.argv.index("--apply-update")
+    target = sys.argv[i + 1]
+    pids = [int(x) for x in sys.argv[i + 2].split(",") if x.strip()]
+    restart = len(sys.argv) > i + 3 and sys.argv[i + 3] == "restart"
+    deadline = time.time() + 60
+    while time.time() < deadline and any(_pid_alive(p) for p in pids):
+        time.sleep(0.3)
+    ok, err = False, ""
+    for _ in range(60):
+        try:
+            shutil.copyfile(sys.executable, target)
+            ok = True
+            break
+        except Exception as e:
+            err = str(e)
+            time.sleep(0.5)
+    log("업데이트 교체 성공" if ok else f"업데이트 교체 실패: {err}")
+    if restart:
+        try:
+            subprocess.Popen([target], cwd=os.path.dirname(target), env=_clean_env(), close_fds=True,
+                             creationflags=0x00000008 | 0x00000200)
+        except Exception as e:
+            log(f"다시 켜기 실패: {e}")
+    return True
+
+
+def cleanup_old_update():
+    """교체가 끝난 뒤 남은 새 버전 파일 정리 (교체 모드로 실행 중일 때는 제외)"""
+    f = os.path.join(DATA_DIR, "update", "JeungbaramMMR_new.exe")
+    if FROZEN and os.path.exists(f) and os.path.abspath(sys.executable).lower() != os.path.abspath(f).lower():
+        try:
+            os.remove(f)
+        except Exception:
+            pass
+
+
 def _web_ctx():
     """인터넷(깃허브) 접속용 인증서 설정. exe에서는 윈도우 인증서를 다 못 읽는 경우가 있어 certifi 목록을 함께 사용"""
     ctx = ssl.create_default_context()
@@ -821,29 +899,20 @@ class Updater:
             time.sleep(UPDATE_CHECK_HOURS * 3600)
 
     def _swap(self, restart):
+        """새로 받은 exe를 '교체 모드'로 실행 -> 이 앱이 꺼지길 기다렸다가 자기 자신을 기존 exe 자리에 복사"""
         if not (FROZEN and self.ready and os.path.exists(self.ready)):
             return False
-        import base64
         import subprocess
-        q = lambda p: p.replace("'", "''")
-        exe, new, logf = q(sys.executable), q(self.ready), q(LOG_FILE)
-        # exe(onefile)는 '바깥 실행기'와 '안쪽 앱' 두 개로 돌아가서, 둘 다 완전히 꺼질 때까지 기다린 뒤 교체
-        script = (
-            f"$exe='{exe}'; $new='{new}'; $log='{logf}'; "
-            f"while(Get-Process -Id {os.getpid()} -ErrorAction SilentlyContinue){{Start-Sleep -Milliseconds 300}}; "
-            f"$pp=Get-Process -Id {os.getppid()} -ErrorAction SilentlyContinue; "
-            f"if($pp -and $pp.Path -eq $exe){{ while(Get-Process -Id {os.getppid()} -ErrorAction SilentlyContinue){{Start-Sleep -Milliseconds 300}} }}; "
-            f"$ok=$false; $err=''; "
-            f"for($n=0; $n -lt 60 -and -not $ok; $n++){{ try {{ Move-Item -Force -LiteralPath $new -Destination $exe -ErrorAction Stop; $ok=$true }} "
-            f"catch {{ $err=$_.Exception.Message; Start-Sleep -Milliseconds 500 }} }}; "
-            f"$msg = if($ok){{'업데이트 교체 성공'}} else {{'업데이트 교체 실패: ' + $err}}; "
-            f"Add-Content -LiteralPath $log -Value ('[' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '] ' + $msg) -Encoding UTF8; "
-        )
-        if restart:
-            script += "Start-Process -FilePath $exe"
-        enc = base64.b64encode(script.encode("utf-16-le")).decode()
-        subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", enc],
-                         creationflags=0x00000008 | 0x00000200)  # 앱과 분리해서 실행 (앱이 꺼져도 계속)
+        pids = [os.getpid()]
+        try:
+            if _proc_path(os.getppid()).lower() == sys.executable.lower():  # exe 바깥 실행기도 기다림
+                pids.append(os.getppid())
+        except Exception:
+            pass
+        args = [self.ready, "--apply-update", sys.executable, ",".join(map(str, pids)),
+                "restart" if restart else "norestart"]
+        subprocess.Popen(args, env=_clean_env(), close_fds=True,
+                         creationflags=0x00000008 | 0x00000200)  # 앱과 분리해서 실행
         log(f"업데이트 교체 시작 (재시작={restart})")
         return True
 
@@ -861,8 +930,11 @@ class Updater:
 
 # ---------------------------------------------------------------- 실행
 def main():
+    if run_update_mode():
+        return
     if bring_existing_to_front():
         return
+    cleanup_old_update()
     set_app_id()
     store = Store()
     site = SiteLookup()

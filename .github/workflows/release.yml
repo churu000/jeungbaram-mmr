@@ -44,6 +44,16 @@ jobs:
           --collect-data certifi
           app.py
 
+      - name: 업데이트 교체 기능 시험 (실제 윈도우에서)
+        shell: pwsh
+        run: |
+          Set-Content -Path old_target.exe -Value 'OLD'
+          Start-Process -FilePath dist\JeungbaramMMR.exe -ArgumentList '--apply-update', "$PWD\old_target.exe", '999999', 'norestart' -Wait
+          $log = Join-Path $env:APPDATA 'JeungbaramMMR\error.log'
+          if (Test-Path $log) { Get-Content $log }
+          if ((Get-FileHash old_target.exe).Hash -ne (Get-FileHash dist\JeungbaramMMR.exe).Hash) { throw '업데이트 교체 시험 실패' }
+          Write-Host '업데이트 교체 시험 통과'
+
       - name: 릴리스에 올리기
         uses: softprops/action-gh-release@v2
         with:
