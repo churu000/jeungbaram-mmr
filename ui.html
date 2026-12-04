@@ -12,6 +12,7 @@
   body{margin:0;background:var(--bg);color:var(--text);font-family:"Malgun Gothic","맑은 고딕",sans-serif;font-size:13px;user-select:none}
   header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
   header h1{font-size:14px;margin:0;flex:1}
+  header .btn{padding:4px 8px;font-size:12px}
   .pin{display:flex;align-items:center;gap:4px;color:var(--sub);cursor:pointer;font-size:12px}
   nav{display:flex;border-bottom:1px solid var(--line)}
   nav button{flex:1;background:none;border:0;color:var(--sub);padding:9px;font:inherit;cursor:pointer;border-bottom:2px solid transparent}
@@ -68,6 +69,7 @@
 <header>
   <img src="icon.png" alt="" width="22" height="22" style="border-radius:5px">
   <h1>증바람 MMR</h1>
+  <button class="btn" id="refreshAll" title="업데이트 확인 + MMR 다시 조회">⟳ 새로고침</button>
   <label class="pin"><input type="checkbox" id="onTop"> 항상 위</label>
 </header>
 <nav>
@@ -271,6 +273,24 @@ window.onUpdateReady = info => {
     : `새 버전 ${info.version}이 나왔어요.`;
   $('updBtn').classList.toggle('hidden', !info.auto);
   $('updBar').classList.remove('hidden');
+};
+window.onUpdateDownloading = info => {
+  $('updText').innerHTML = `<span class="spin"></span> 새 버전 ${esc(info.version)} 내려받는 중…`;
+  $('updBtn').classList.add('hidden');
+  $('updBar').classList.remove('hidden');
+};
+function toast(msg){
+  $('updText').textContent = msg; $('updBtn').classList.add('hidden'); $('updBar').classList.remove('hidden');
+  clearTimeout(window.__toastT); window.__toastT = setTimeout(() => $('updBar').classList.add('hidden'), 3000);
+}
+$('refreshAll').onclick = async () => {
+  const b = $('refreshAll'); b.disabled = true; b.innerHTML = '<span class="spin"></span> 확인 중';
+  try {
+    const r = await api.refresh();
+    renderSaved(r.saved);
+    if(r.update === 'latest') toast(`최신 버전(${r.version})이에요`);
+    else if(String(r.update).startsWith('error')) toast('업데이트 확인에 실패했어요. 인터넷 연결을 확인해 주세요.');
+  } finally { b.disabled = false; b.textContent = '⟳ 새로고침'; }
 };
 $('updBtn').onclick = () => { $('updText').textContent = '업데이트 중… 잠시 후 다시 켜져요'; api.update_now(); };
 

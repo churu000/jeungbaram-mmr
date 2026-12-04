@@ -518,6 +518,13 @@ class Api:
             self._store.save()
             self._push("onSavedUpdate", self._store.saved_sorted())
 
+    def refresh(self):
+        """새로고침: 업데이트 바로 확인 + 게임 중이면 MMR 다시 조회"""
+        if self._game:
+            threading.Thread(target=self._lookup_game, args=(self._game, True), daemon=True).start()
+        result = self._updater.run_once() if self._updater else "latest"
+        return {"update": result, "version": APP_VERSION, "saved": self._store.saved_sorted()}
+
     def update_now(self):
         return bool(self._updater and self._updater.apply_now())
 
@@ -753,6 +760,7 @@ class Updater:
         self.api = api
         self.ready = None      # 내려받은 새 exe 경로
         self.latest = None
+        self._lock = threading.Lock()
 
     def check(self):
         if not GITHUB_REPO:
@@ -787,22 +795,29 @@ class Updater:
         os.replace(part, dst)
         return dst
 
+    def run_once(self):
+        """새 버전이 있으면 받아두고 알림. 결과: 'new:버전' / 'latest' / 'error:내용'"""
+        with self._lock:
+            try:
+                found = self.check()
+                if not found:
+                    return "latest"
+                tag, url, page = found
+                if found[0] != self.latest or not (self.ready and os.path.exists(self.ready)):
+                    self.api._push("onUpdateDownloading", {"version": tag})
+                    if FROZEN:
+                        self.ready = self.download(url)
+                    self.latest = tag
+                self.api._push("onUpdateReady", {"version": tag, "auto": FROZEN, "page": page})
+                return "new:" + tag
+            except Exception as e:
+                log(f"업데이트 확인 실패: {e}")
+                return f"error:{e}"
+
     def loop(self):
         time.sleep(5)
         while True:
-            try:
-                found = self.check()
-                if found and found[0] != self.latest:
-                    tag, url, page = found
-                    if FROZEN:
-                        self.ready = self.download(url)
-                        self.latest = tag
-                        self.api._push("onUpdateReady", {"version": tag, "auto": True})
-                    else:  # 파이썬 파일로 실행 중이면 알림만
-                        self.latest = tag
-                        self.api._push("onUpdateReady", {"version": tag, "auto": False, "page": page})
-            except Exception as e:
-                log(f"업데이트 확인 실패: {e}")
+            self.run_once()
             time.sleep(UPDATE_CHECK_HOURS * 3600)
 
     def _swap(self, restart):
