@@ -727,6 +727,21 @@ def bring_existing_to_front():
 
 
 # ---------------------------------------------------------------- 자동 업데이트
+def _web_ctx():
+    """인터넷(깃허브) 접속용 인증서 설정. exe에서는 윈도우 인증서를 다 못 읽는 경우가 있어 certifi 목록을 함께 사용"""
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+        ctx.load_verify_locations(certifi.where())
+    except Exception as e:
+        log(f"certifi 인증서 불러오기 실패: {e}")
+    return ctx
+
+
+def _web_open(req, timeout):
+    return urllib.request.urlopen(req, timeout=timeout, context=_web_ctx())
+
+
 def _ver_tuple(v):
     return tuple(int(x) for x in re.findall(r"\d+", str(v))[:3]) or (0,)
 
@@ -745,7 +760,7 @@ class Updater:
         req = urllib.request.Request(
             f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
             headers={"Accept": "application/vnd.github+json", "User-Agent": "JeungbaramMMR"})
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with _web_open(req, 10) as r:
             rel = json.loads(r.read().decode("utf-8"))
         tag = rel.get("tag_name", "")
         if APP_VERSION != "dev" and _ver_tuple(tag) <= _ver_tuple(APP_VERSION):
@@ -761,7 +776,7 @@ class Updater:
         dst = os.path.join(folder, "JeungbaramMMR_new.exe")
         part = dst + ".part"
         req = urllib.request.Request(url, headers={"User-Agent": "JeungbaramMMR"})
-        with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
+        with _web_open(req, 60) as r, open(part, "wb") as f:
             while True:
                 chunk = r.read(1 << 16)
                 if not chunk:

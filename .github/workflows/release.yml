@@ -29,7 +29,7 @@ jobs:
           python-version: "3.12"
 
       - name: 필요한 프로그램 설치
-        run: pip install pywebview pyinstaller
+        run: pip install pywebview pyinstaller certifi
 
       - name: exe 만들기
         run: >
@@ -41,6 +41,7 @@ jobs:
           --add-data "icon.ico;."
           --add-data "tiers;tiers"
           --add-data "_version.txt;."
+          --collect-data certifi
           app.py
 
       - name: 릴리스에 올리기
