@@ -1,0 +1,49 @@
+# 버전 태그(v1.0.0 같은)를 올리면 깃허브가 윈도우에서 exe를 만들어 '릴리스'에 올려줍니다.
+# 친구들 앱은 이 릴리스를 보고 자동으로 업데이트돼요.
+name: exe 만들어서 배포
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 필요한 프로그램 설치
+        run: pip install pywebview pyinstaller
+
+      - name: 버전 기록
+        shell: pwsh
+        run: Set-Content -Path _version.txt -Value "${{ github.ref_name }}" -NoNewline -Encoding utf8NoBOM
+
+      - name: exe 만들기
+        run: >
+          pyinstaller --noconfirm --onefile --windowed
+          --name JeungbaramMMR
+          --icon icon.ico
+          --add-data "ui.html;."
+          --add-data "icon.png;."
+          --add-data "icon.ico;."
+          --add-data "tiers;tiers"
+          --add-data "_version.txt;."
+          app.py
+
+      - name: 릴리스에 올리기
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 증바람 MMR ${{ github.ref_name }}
+          files: dist/JeungbaramMMR.exe
+          body: |
+            ## 증바람 MMR ${{ github.ref_name }}
+            아래 **JeungbaramMMR.exe** 를 내려받아 실행하세요.
+            이미 쓰고 있다면 앱이 알아서 이 버전으로 업데이트돼요.

@@ -1,0 +1,881 @@
+# -*- coding: utf-8 -*-
+"""
+증바람 MMR 도우미  —  made by 츄르를 츄르룹
+MMR 데이터 출처: 칼바람 분석기 (https://aram-mayhem.com)
+- 롤 게임이 시작되면 같이 게임하는 10명의 증바람 MMR을 칼바람 분석기 사이트에서 자동 조회
+- 직접 검색한 아이디는 자동 저장 -> 다음엔 누르기만 하면 조회
+- 게임과 분리된 별도 창 (이동 / 최소화 / 항상 위 설정 가능)
+"""
+import json
+import os
+import re
+import ssl
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+from datetime import datetime
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+FROZEN = getattr(sys, "frozen", False)                 # exe로 실행 중인지
+RES_DIR = getattr(sys, "_MEIPASS", BASE)              # 화면/아이콘 파일 위치 (exe 안에 묶여 있음)
+# 저장 데이터는 각자 PC의 AppData에 보관 -> 업데이트돼도 그대로 유지, 친구끼리 섞이지 않음
+DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "JeungbaramMMR")
+os.makedirs(DATA_DIR, exist_ok=True)
+DATA_FILE = os.path.join(DATA_DIR, "saved_data.json")
+LOG_FILE = os.path.join(DATA_DIR, "error.log")
+# 예전 버전(폴더 안에 저장)에서 옮겨오기
+_OLD_DATA = os.path.join(BASE, "saved_data.json")
+if not os.path.exists(DATA_FILE) and os.path.exists(_OLD_DATA):
+    try:
+        import shutil
+        shutil.copyfile(_OLD_DATA, DATA_FILE)
+    except Exception:
+        pass
+
+# ---- 자동 업데이트 설정 ----
+GITHUB_REPO = ""   # 예: "아이디/jeungbaram-mmr"  (깃허브 저장소를 만들면 채움)
+UPDATE_CHECK_HOURS = 6
+
+
+def app_version():
+    try:
+        with open(os.path.join(RES_DIR, "_version.txt"), encoding="utf-8") as f:
+            return f.read().strip() or "dev"
+    except Exception:
+        return "dev"
+
+
+APP_VERSION = app_version()
+SITE_URL = "https://aram-mayhem.com/mmr/?category=broadcast&table=mmrLookup"
+LIVE_URL = "https://127.0.0.1:2999/liveclientdata/"
+POLL_SECONDS = 3
+
+
+def log(msg):
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}\n")
+    except Exception:
+        pass
+
+
+def _excepthook(t, v, tb):
+    log("".join(traceback.format_exception(t, v, tb)))
+
+
+sys.excepthook = _excepthook
+threading.excepthook = lambda a: log("".join(traceback.format_exception(a.exc_type, a.exc_value, a.exc_traceback)))
+
+try:
+    import webview
+except ImportError:
+    log("pywebview 가 설치되지 않았습니다. '실행하기.bat' 으로 실행해 주세요.")
+    raise
+
+
+# ---------------------------------------------------------------- 공통 함수
+def norm(name):
+    """비교용: 띄어쓰기 제거 + 소문자"""
+    return "".join(str(name).split()).lower()
+
+
+def parse_names(text):
+    """한 줄에 하나씩. 로비 채팅('xxx#tag 님이 로비에 참가하셨습니다.')도 인식"""
+    names, seen = [], set()
+    for line in str(text).splitlines():
+        m = re.match(r"\s*(.+?#\S+)", line)
+        if not m:
+            continue
+        name = m.group(1).strip()
+        if norm(name) not in seen:
+            seen.add(norm(name))
+            names.append(name)
+    return names[:10]
+
+
+def to_int(s):
+    digits = re.sub(r"[^\d]", "", str(s))
+    return int(digits) if digits else None
+
+
+# ---------------------------------------------------------------- 저장 파일
+class Store:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.data = {"saved": [], "window": {}, "on_top": False}
+        try:
+            with open(DATA_FILE, encoding="utf-8") as f:
+                self.data.update(json.load(f))
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            log(f"저장 파일 읽기 실패: {e}")
+
+    def save(self):
+        with self.lock:
+            tmp = DATA_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, DATA_FILE)
+
+    def saved_sorted(self):
+        items = list(self.data["saved"])
+        items.sort(key=lambda x: x.get("last_at", ""), reverse=True)
+        items.sort(key=lambda x: not x.get("fav", False))
+        return items
+
+    def upsert(self, result):
+        key = norm(result["name"])
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        for item in self.data["saved"]:
+            if norm(item["name"]) == key:
+                break
+        else:
+            item = {"name": result["name"], "fav": False}
+            self.data["saved"].append(item)
+        item["name"] = result["name"]
+        item["mmr"] = result.get("mmr")
+        item["rank"] = result.get("rank", "")
+        item["tier"] = result.get("tier", "")
+        item["last_at"] = now
+
+    def remove(self, name):
+        key = norm(name)
+        self.data["saved"] = [x for x in self.data["saved"] if norm(x["name"]) != key]
+
+    def toggle_fav(self, name):
+        key = norm(name)
+        for x in self.data["saved"]:
+            if norm(x["name"]) == key:
+                x["fav"] = not x.get("fav", False)
+
+
+# ---------------------------------------------------------------- 롤 인게임 정보 (내 PC 안에서만 열리는 라이엇 공식 창구)
+_ctx = ssl.create_default_context()
+_ctx.check_hostname = False
+_ctx.verify_mode = ssl.CERT_NONE  # 127.0.0.1 롤 클라이언트 자체 인증서
+_opener = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=_ctx)
+)
+
+
+def live(path):
+    with _opener.open(LIVE_URL + path, timeout=2) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def valid_name(n):
+    """'이름#태그' 형태로 이름과 태그가 다 있어야 조회 가능 ('#'만 있으면 이름을 숨긴 플레이어)"""
+    return bool(re.fullmatch(r"\s*\S.*#\S+\s*", str(n or "")))
+
+
+def riot_id(p):
+    if p.get("riotIdGameName") and p.get("riotIdTagLine"):
+        return f'{p["riotIdGameName"]}#{p["riotIdTagLine"]}'
+    for n in (p.get("riotId"), p.get("summonerName")):
+        if valid_name(n):
+            return n
+    return ""
+
+
+def read_game():
+    """게임 중이면 플레이어 정보, 아니면 None"""
+    players = live("playerlist")
+    if not isinstance(players, list) or len(players) < 2:
+        return None
+    try:
+        me = live("activeplayername")
+    except Exception:
+        me = ""
+    try:
+        mode = live("gamestats").get("gameMode", "")
+    except Exception:
+        mode = ""
+    my_team = "ORDER"
+    for p in players:
+        if me and norm(riot_id(p)) == norm(me):
+            my_team = p.get("team", "ORDER")
+    out = []
+    for i, p in enumerate(players):
+        name = riot_id(p)
+        out.append({
+            "name": name or f"__hidden_{i}",   # 이름을 숨긴 플레이어 (라이엇이 이름을 주지 않음)
+            "hidden": not name,
+            "champ": p.get("championName", ""),
+            "ally": p.get("team") == my_team,
+            "me": bool(me) and bool(name) and norm(name) == norm(me),
+        })
+    return {"mode": mode, "phase": "ingame", "players": out}
+
+
+# ---------------------------------------------------------------- 롤 클라이언트(LCU) - 픽창 정보
+LOCKFILE_DIRS = [
+    r"C:\Riot Games\League of Legends",
+    r"D:\Riot Games\League of Legends",
+    r"E:\Riot Games\League of Legends",
+    r"C:\Program Files\Riot Games\League of Legends",
+    r"C:\Program Files (x86)\Riot Games\League of Legends",
+]
+
+
+class Lcu:
+    """롤 클라이언트가 내 PC 안에 열어두는 창구. 접속 정보는 lockfile 또는 실행 중인 클라이언트에서 읽음"""
+
+    def __init__(self):
+        self.port = None
+        self.auth = None
+        self.champs = {}
+        self._last_search = 0
+        self._diag_seen = set()
+
+    def diag(self, msg):
+        """같은 내용은 한 번만 기록"""
+        if msg not in self._diag_seen:
+            self._diag_seen.add(msg)
+            log("[픽창] " + msg)
+
+    def _from_lockfile(self):
+        for d in LOCKFILE_DIRS:
+            p = os.path.join(d, "lockfile")
+            if os.path.exists(p):
+                try:
+                    parts = open(p, encoding="utf-8").read().strip().split(":")
+                    return parts[2], parts[3]
+                except Exception:
+                    pass
+        return None
+
+    def _from_process(self):
+        if os.name != "nt":
+            return None
+        import subprocess
+        cmd = ("Get-CimInstance Win32_Process -Filter \"Name='LeagueClientUx.exe'\" "
+               "| Select-Object -ExpandProperty CommandLine")
+        try:
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", cmd],
+                capture_output=True, text=True, timeout=8,
+                creationflags=0x08000000,  # 검은 창 안 뜨게
+            ).stdout
+        except Exception:
+            return None
+        port = re.search(r"--app-port=(\d+)", out or "")
+        token = re.search(r"--remoting-auth-token=([\w\-]+)", out or "")
+        if port and token:
+            return port.group(1), token.group(1)
+        return None
+
+    def _connect(self):
+        found = self._from_lockfile()
+        if not found and time.time() - self._last_search > 30:  # 클라이언트 탐색은 30초에 한 번만
+            self._last_search = time.time()
+            found = self._from_process()
+        self.diag(f"클라이언트 접속 정보: {'찾음' if found else '못 찾음'}")
+        if found:
+            import base64
+            self.port = found[0]
+            self.auth = "Basic " + base64.b64encode(f"riot:{found[1]}".encode()).decode()
+        return bool(found)
+
+    def get(self, path):
+        if not self.port and not self._connect():
+            raise ConnectionError("롤 클라이언트 없음")
+        req = urllib.request.Request(f"https://127.0.0.1:{self.port}{path}",
+                                     headers={"Authorization": self.auth, "Accept": "application/json"})
+        try:
+            with _opener.open(req, timeout=4) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError:
+            raise
+        except Exception:
+            self.port = None  # 클라이언트 재시작 등 -> 다음에 다시 연결
+            raise
+
+    def champ_name(self, cid):
+        if not cid:
+            return ""
+        if not self.champs:
+            try:
+                for c in self.get("/lol-game-data/assets/v1/champion-summary.json"):
+                    self.champs[c["id"]] = c.get("name", "")
+            except Exception:
+                pass
+        return self.champs.get(cid, "")
+
+    def read_champ_select(self):
+        """픽창이면 우리 팀 정보, 아니면 None. 클라이언트에 이름이 공개된(VISIBLE) 사람만 다룸"""
+        phase = self.get("/lol-gameflow/v1/gameflow-phase")
+        self.diag(f"클라이언트 단계: {phase}")
+        if phase != "ChampSelect":
+            return None
+        s = self.get("/lol-champ-select/v1/session")
+        try:
+            mode = self.get("/lol-gameflow/v1/session")["gameData"]["queue"].get("gameMode", "")
+        except Exception:
+            mode = ""
+        players, skipped = [], []
+        for p in s.get("myTeam", []):
+            if p.get("nameVisibilityType") == "HIDDEN":
+                skipped.append({"cellId": p.get("cellId"), "why": "HIDDEN"})
+                continue  # 클라이언트에서 가려진 이름은 조회하지 않음
+            name = ""
+            if p.get("gameName") and p.get("tagLine"):
+                name = f'{p["gameName"]}#{p["tagLine"]}'
+            else:
+                for path in ([f'/lol-summoner/v2/summoners/puuid/{p["puuid"]}'] if p.get("puuid") else []) + \
+                            ([f'/lol-summoner/v1/summoners/{p["summonerId"]}'] if p.get("summonerId") else []):
+                    try:
+                        sm = self.get(path)
+                        if sm.get("gameName") and sm.get("tagLine"):
+                            name = f'{sm["gameName"]}#{sm["tagLine"]}'
+                            break
+                        self.diag(f"이름 없는 응답 {path.split('/')[2]}: 키={sorted(sm.keys())[:15]}")
+                    except Exception as e:
+                        self.diag(f"이름 조회 실패 {path.split('/')[2]}: {e}")
+            if not name:
+                skipped.append({"cellId": p.get("cellId"), "why": "이름 못 읽음",
+                                "vis": p.get("nameVisibilityType"), "puuid": bool(p.get("puuid")),
+                                "sid": bool(p.get("summonerId")), "keys": sorted(p.keys())})
+                continue
+            players.append({
+                "name": name,
+                "champ": self.champ_name(p.get("championId")),
+                "ally": True,
+                "me": p.get("cellId") == s.get("localPlayerCellId"),
+            })
+        if skipped:
+            self.diag(f"팀 {len(s.get('myTeam', []))}명 중 {len(skipped)}명 빠짐: " + json.dumps(skipped, ensure_ascii=False))
+        if not players:
+            self.diag("픽창인데 팀원 이름을 못 읽음: " + json.dumps(
+                [{k: p.get(k) for k in ("cellId", "nameVisibilityType", "gameName", "tagLine")}
+                 | {"has_puuid": bool(p.get("puuid")), "keys": sorted(p.keys())} for p in s.get("myTeam", [])],
+                ensure_ascii=False))
+            return None
+        return {"mode": mode, "phase": "champselect", "players": players}
+
+
+# ---------------------------------------------------------------- 칼바람 분석기 사이트 조회
+# 사이트 화면의 검색창에 이름을 넣고 '점수 보기'를 누른 뒤 결과 표를 읽어옴 (사람이 하는 것과 동일)
+FIND_TABLE = (
+    "function __mmrTable(){return Array.prototype.slice.call(document.querySelectorAll('table'))"
+    ".find(function(t){return /MMR/.test(t.innerText)&&/닉네임/.test(t.innerText);});}"
+)
+
+FILL_JS = FIND_TABLE + """
+(function(text){
+  var ta=document.querySelector('textarea');
+  var btn=Array.prototype.slice.call(document.querySelectorAll('button'))
+      .find(function(b){return b.textContent.trim()==='점수 보기';});
+  if(!ta||!btn) return 'notready';
+  var t=__mmrTable(); window.__mmrBefore=t?t.innerText:'';
+  var setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set;
+  setter.call(ta,text);
+  ta.dispatchEvent(new Event('input',{bubbles:true}));
+  ta.dispatchEvent(new Event('change',{bubbles:true}));
+  btn.click();
+  return 'ok';
+})(%s)
+"""
+
+READ_JS = FIND_TABLE + """
+(function(){
+  var t=__mmrTable();
+  if(!t) return JSON.stringify({changed:false,rows:[]});
+  var heads=Array.prototype.slice.call(t.querySelectorAll('th')).map(function(h){return h.innerText.trim();});
+  function col(word){for(var i=0;i<heads.length;i++){if(heads[i].indexOf(word)>=0)return i;}return -1;}
+  var idx={rank:col('순위'),name:col('닉네임'),champ:col('챔피언'),mmr:col('MMR')};
+  var rows=[];
+  Array.prototype.slice.call(t.querySelectorAll('tr')).forEach(function(tr){
+    var cells=Array.prototype.slice.call(tr.querySelectorAll('td'));
+    if(!cells.length) return;
+    function cell(i){
+      if(i<0||!cells[i]) return '';
+      var txt=cells[i].innerText.trim();
+      if(txt) return txt;
+      return Array.prototype.slice.call(cells[i].querySelectorAll('img'))
+        .map(function(im){return im.alt||im.title||'';}).filter(Boolean).join(', ');
+    }
+    var timg=(idx.mmr>=0&&cells[idx.mmr])?cells[idx.mmr].querySelector('img.am-tier, img[alt]'):null;
+    rows.push({rank:cell(idx.rank),name:cell(idx.name),champ:cell(idx.champ),mmr:cell(idx.mmr),
+               tier:timg?(timg.alt||timg.title||''):''});
+  });
+  return JSON.stringify({changed:t.innerText!==window.__mmrBefore,rows:rows});
+})()
+"""
+
+
+class SiteLookup:
+    def __init__(self):
+        self.window = None
+        self.lock = threading.Lock()
+
+    def _eval(self, js):
+        return self.window.evaluate_js(js)
+
+    def lookup(self, names):
+        """names -> [{name, mmr, rank, champ, found}]"""
+        if not names:
+            return []
+        with self.lock:
+            # 페이지 준비될 때까지 대기
+            for _ in range(60):
+                try:
+                    if self._eval(FILL_JS % json.dumps("\n".join(names), ensure_ascii=False)) == "ok":
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.25)
+            else:
+                raise RuntimeError("칼바람 분석기 사이트를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.")
+
+            wanted = {norm(n) for n in names}
+            rows, last, stable, start = [], None, 0, time.time()
+            while time.time() - start < 12:
+                time.sleep(0.4)
+                try:
+                    res = json.loads(self._eval(READ_JS) or "{}")
+                except Exception:
+                    continue
+                rows = res.get("rows", [])
+                got = {norm(r["name"]) for r in rows}
+                ready = res.get("changed") or (time.time() - start > 3 and wanted <= got)
+                if ready and rows:
+                    stable = stable + 1 if rows == last else 0
+                    if stable >= 1:
+                        break
+                last = rows
+
+        by_name = {norm(r["name"]): r for r in rows}
+        out = []
+        for n in names:
+            r = by_name.get(norm(n))
+            out.append({
+                "name": n,
+                "found": bool(r and to_int(r.get("mmr")) is not None),
+                "mmr": to_int(r["mmr"]) if r else None,
+                "rank": (r or {}).get("rank", ""),
+                "tier": (r or {}).get("tier", ""),
+                "champ": (r or {}).get("champ", ""),
+            })
+        return out
+
+
+# ---------------------------------------------------------------- 화면(JS)에서 부르는 기능들
+class Api:
+    def __init__(self, store, site):
+        self._store = store
+        self._site = site
+        self._main = None
+        self._game = None  # 현재 게임 정보 (화면 새로고침 대비)
+        self._cache = {}   # 최근 조회한 MMR
+        self._updater = None
+        self._refreshed = False
+        self._lcu = Lcu()
+        self._game_lock = threading.Lock()
+
+    # 화면 -> 파이썬
+    def init(self):
+        if not self._refreshed:
+            self._refreshed = True
+            threading.Thread(target=self._refresh_saved_tiers, daemon=True).start()
+        return {"saved": self._store.saved_sorted(),
+                "on_top": self._store.data.get("on_top", False),
+                "game": self._game}
+
+    def search(self, text):
+        names = parse_names(text)
+        if not names:
+            return {"error": "닉네임#태그 형식으로 적어주세요. (예: 홍길동#KR1)"}
+        try:
+            results = self._site.lookup(names)
+        except Exception as e:
+            log(traceback.format_exc())
+            return {"error": str(e)}
+        for r in results:  # 직접 검색한 아이디는 자동 저장
+            self._store.upsert(r)
+        self._store.save()
+        return {"results": results, "saved": self._store.saved_sorted()}
+
+    def _refresh_saved_tiers(self):
+        """예전에 저장돼 칼바람 분석기 티어가 없는 아이디를 앱 시작 때 한 번 다시 조회 (10명씩)"""
+        names = [x["name"] for x in self._store.data["saved"] if "tier" not in x]
+        for i in range(0, len(names), 10):
+            try:
+                results = self._site.lookup(names[i:i + 10])
+            except Exception as e:
+                log(f"저장 아이디 티어 갱신 실패: {e}")
+                return
+            for r in results:
+                if r.get("found") or r.get("tier"):
+                    self._store.upsert(r)
+                else:  # 기록 없는 계정은 다시 조회하지 않게 표시만
+                    for x in self._store.data["saved"]:
+                        if norm(x["name"]) == norm(r["name"]):
+                            x["tier"] = ""
+            self._store.save()
+            self._push("onSavedUpdate", self._store.saved_sorted())
+
+    def update_now(self):
+        return bool(self._updater and self._updater.apply_now())
+
+    def get_version(self):
+        return APP_VERSION
+
+    def remove_saved(self, name):
+        self._store.remove(name)
+        self._store.save()
+        return self._store.saved_sorted()
+
+    def toggle_fav(self, name):
+        self._store.toggle_fav(name)
+        self._store.save()
+        return self._store.saved_sorted()
+
+    def set_on_top(self, value):
+        self._store.data["on_top"] = bool(value)
+        self._store.save()
+        if self._main:
+            self._main.on_top = bool(value)
+        return bool(value)
+
+    def refresh_game(self):
+        if self._game:
+            threading.Thread(target=self._lookup_game, args=(self._game, True), daemon=True).start()
+        return True
+
+    # 파이썬 -> 화면
+    def _push(self, fn, data=None):
+        if not self._main:
+            return
+        try:
+            payload = json.dumps(data, ensure_ascii=False)
+            self._main.evaluate_js(f"window.{fn} && window.{fn}({payload})")
+        except Exception as e:
+            log(f"화면 갱신 실패: {e}")
+
+    def _fill_from_cache(self, game):
+        """최근(30분 이내) 조회한 사람은 다시 조회하지 않고 재사용 (픽창 -> 인게임 넘어갈 때 빠르게)"""
+        missing = []
+        for p in game["players"]:
+            if p.get("hidden"):
+                continue
+            c = self._cache.get(norm(p["name"]))
+            if c and time.time() - c["t"] < 1800:
+                p.update({"mmr": c["mmr"], "rank": c["rank"], "tier": c.get("tier", ""), "found": c["found"]})
+            else:
+                missing.append(p)
+        return missing
+
+    def _lookup_game(self, game, force=False):
+        with self._game_lock:
+            if force:
+                for p in game["players"]:
+                    self._cache.pop(norm(p["name"]), None)
+            missing = self._fill_from_cache(game)
+            if missing:
+                self._push("onGameLoading", game)
+            try:
+                if missing:
+                    results = self._site.lookup([p["name"] for p in missing])
+                    for r in results:
+                        self._cache[norm(r["name"])] = {"mmr": r.get("mmr"), "rank": r.get("rank", ""), "tier": r.get("tier", ""),
+                                                        "found": r.get("found", False), "t": time.time()}
+                    self._fill_from_cache(game)
+                game["error"] = ""
+            except Exception as e:
+                log(traceback.format_exc())
+                game["error"] = str(e)
+            self._game = game
+            self._push("onGameResult", game)
+
+    def _read_any(self):
+        """인게임이 우선, 아니면 픽창"""
+        try:
+            g = read_game()
+            if g:
+                return g
+        except Exception:
+            pass
+        try:
+            return self._lcu.read_champ_select()
+        except Exception as e:
+            if not isinstance(e, ConnectionError):
+                self._lcu.diag(f"픽창 읽기 오류: {type(e).__name__}: {e}")
+            return None
+
+    def game_loop(self):
+        last_key, last_champs, active = None, None, False
+        while True:
+            game = self._read_any()
+            if game:
+                key = (game["phase"],) + tuple(sorted(norm(p["name"]) for p in game["players"]))
+                champs = tuple(p["champ"] for p in game["players"])
+                if key != last_key:
+                    last_key, last_champs, active = key, champs, True
+                    self._game = game
+                    self._lookup_game(game)
+                elif champs != last_champs and self._game:
+                    # 픽창에서 챔피언만 바뀐 경우 -> 다시 조회 없이 화면만 갱신
+                    last_champs = champs
+                    by = {norm(p["name"]): p["champ"] for p in game["players"]}
+                    for p in self._game["players"]:
+                        p["champ"] = by.get(norm(p["name"]), p["champ"])
+                    self._push("onGameResult", self._game)
+            elif active:
+                active, last_key = False, None
+                self._push("onGameEnd", self._game)
+            time.sleep(POLL_SECONDS)
+
+
+# ---------------------------------------------------------------- 아이콘 (윈도우 전용)
+ICON_FILE = os.path.join(RES_DIR, "icon.ico")
+WINDOW_TITLE = "증바람 MMR"
+
+
+def set_app_id():
+    """작업표시줄에서 파이썬 아이콘 대신 이 앱 아이콘으로 묶이게"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("JeungBaram.MMR")
+    except Exception as e:
+        log(f"앱 ID 설정 실패: {e}")
+
+
+def apply_window_icon():
+    """창 제목줄 + 작업표시줄 아이콘을 렉돌 아이콘으로"""
+    if os.name != "nt" or not os.path.exists(ICON_FILE):
+        return
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.restype = ctypes.c_void_p
+        user32.LoadImageW.restype = ctypes.c_void_p
+        user32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+        IMAGE_ICON, LR_LOADFROMFILE, WM_SETICON = 1, 0x10, 0x80
+        hwnd = None
+        for _ in range(50):  # 창이 뜰 때까지 최대 10초 대기
+            hwnd = user32.FindWindowW(None, WINDOW_TITLE)
+            if hwnd:
+                break
+            time.sleep(0.2)
+        if not hwnd:
+            return
+        small = user32.LoadImageW(None, ICON_FILE, IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+        big = user32.LoadImageW(None, ICON_FILE, IMAGE_ICON, 48, 48, LR_LOADFROMFILE)
+        if small:
+            user32.SendMessageW(hwnd, WM_SETICON, 0, small)
+        if big:
+            user32.SendMessageW(hwnd, WM_SETICON, 1, big)
+    except Exception as e:
+        log(f"아이콘 적용 실패: {e}")
+
+
+def _user32():
+    import ctypes
+    u = ctypes.windll.user32
+    u.FindWindowW.restype = ctypes.c_void_p
+    u.MonitorFromPoint.restype = ctypes.c_void_p
+    return u, ctypes
+
+
+def point_on_screen(x, y):
+    """그 좌표가 지금 연결된 모니터 안에 있는지"""
+    if os.name != "nt":
+        return True
+    try:
+        u, ctypes = _user32()
+
+        class POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        u.MonitorFromPoint.argtypes = [POINT, ctypes.c_uint]
+        return bool(u.MonitorFromPoint(POINT(int(x), int(y)), 0))  # 0 = 모니터 밖이면 NULL
+    except Exception as e:
+        log(f"화면 위치 확인 실패: {e}")
+        return True
+
+
+def bring_existing_to_front():
+    """이미 켜져 있으면 그 창을 화면 안으로 꺼내서 앞으로. 성공하면 True"""
+    if os.name != "nt":
+        return False
+    try:
+        u, ctypes = _user32()
+        hwnd = u.FindWindowW(None, WINDOW_TITLE)
+        if not hwnd:
+            return False
+        hwnd = ctypes.c_void_p(hwnd)
+
+        class RECT(ctypes.Structure):
+            _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long), ("r", ctypes.c_long), ("b", ctypes.c_long)]
+
+        u.ShowWindow(hwnd, 9)  # 최소화돼 있으면 복원
+        rc = RECT()
+        u.GetWindowRect(hwnd, ctypes.byref(rc))
+        if not point_on_screen((rc.l + rc.r) // 2, rc.t + 15):
+            u.SetWindowPos(hwnd, None, 120, 120, 0, 0, 0x0001 | 0x0004)  # 크기 유지, 화면 안으로 이동
+        u.SetForegroundWindow(hwnd)
+        return True
+    except Exception as e:
+        log(f"기존 창 꺼내기 실패: {e}")
+        return False
+
+
+# ---------------------------------------------------------------- 자동 업데이트
+def _ver_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", str(v))[:3]) or (0,)
+
+
+class Updater:
+    """깃허브 릴리스에 새 버전이 올라오면 내려받아 두고, '지금 업데이트' 또는 앱 종료 때 교체"""
+
+    def __init__(self, api):
+        self.api = api
+        self.ready = None      # 내려받은 새 exe 경로
+        self.latest = None
+
+    def check(self):
+        if not GITHUB_REPO:
+            return None
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "JeungbaramMMR"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            rel = json.loads(r.read().decode("utf-8"))
+        tag = rel.get("tag_name", "")
+        if APP_VERSION != "dev" and _ver_tuple(tag) <= _ver_tuple(APP_VERSION):
+            return None
+        asset = next((a for a in rel.get("assets", []) if a.get("name", "").lower().endswith(".exe")), None)
+        if not asset:
+            return None
+        return tag, asset["browser_download_url"], rel.get("html_url", "")
+
+    def download(self, url):
+        folder = os.path.join(DATA_DIR, "update")
+        os.makedirs(folder, exist_ok=True)
+        dst = os.path.join(folder, "JeungbaramMMR_new.exe")
+        part = dst + ".part"
+        req = urllib.request.Request(url, headers={"User-Agent": "JeungbaramMMR"})
+        with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
+            while True:
+                chunk = r.read(1 << 16)
+                if not chunk:
+                    break
+                f.write(chunk)
+        if os.path.getsize(part) < 1_000_000:  # 너무 작으면 잘못 받은 것
+            raise RuntimeError("업데이트 파일이 올바르지 않아요")
+        os.replace(part, dst)
+        return dst
+
+    def loop(self):
+        time.sleep(5)
+        while True:
+            try:
+                found = self.check()
+                if found and found[0] != self.latest:
+                    tag, url, page = found
+                    if FROZEN:
+                        self.ready = self.download(url)
+                        self.latest = tag
+                        self.api._push("onUpdateReady", {"version": tag, "auto": True})
+                    else:  # 파이썬 파일로 실행 중이면 알림만
+                        self.latest = tag
+                        self.api._push("onUpdateReady", {"version": tag, "auto": False, "page": page})
+            except Exception as e:
+                log(f"업데이트 확인 실패: {e}")
+            time.sleep(UPDATE_CHECK_HOURS * 3600)
+
+    def _swap(self, restart):
+        if not (FROZEN and self.ready and os.path.exists(self.ready)):
+            return False
+        import base64
+        import subprocess
+        q = lambda p: p.replace("'", "''")
+        script = (f"$p={os.getpid()}; while(Get-Process -Id $p -ErrorAction SilentlyContinue){{Start-Sleep -Milliseconds 300}}; "
+                  f"Start-Sleep -Milliseconds 500; "
+                  f"Move-Item -Force -LiteralPath '{q(self.ready)}' -Destination '{q(sys.executable)}'; ")
+        if restart:
+            script += f"Start-Process -FilePath '{q(sys.executable)}'"
+        enc = base64.b64encode(script.encode("utf-16-le")).decode()
+        subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-EncodedCommand", enc],
+                         creationflags=0x00000008 | 0x00000200)  # 앱과 분리해서 실행 (앱이 꺼져도 계속)
+        return True
+
+    def apply_now(self):
+        if self._swap(restart=True):
+            os._exit(0)
+        return False
+
+    def apply_on_exit(self):
+        try:
+            self._swap(restart=False)
+        except Exception as e:
+            log(f"업데이트 적용 실패: {e}")
+
+
+# ---------------------------------------------------------------- 실행
+def main():
+    if bring_existing_to_front():
+        return
+    set_app_id()
+    store = Store()
+    site = SiteLookup()
+    api = Api(store, site)
+    updater = Updater(api)
+    api._updater = updater
+
+    win = store.data.get("window") or {}
+    # 저장된 위치가 지금 화면 밖이면(모니터 분리 등) 기본 위치로
+    if win.get("x") is not None and not point_on_screen(win["x"] + win.get("w", 440) // 2, win.get("y", 0) + 15):
+        log(f"저장된 창 위치가 화면 밖이라 기본 위치로 열어요: {win}")
+        win = {"w": win.get("w", 440), "h": win.get("h", 680)}
+    main_win = webview.create_window(
+        WINDOW_TITLE,
+        url=os.path.join(RES_DIR, "ui.html"),
+        js_api=api,
+        width=win.get("w", 440),
+        height=win.get("h", 680),
+        x=win.get("x"),
+        y=win.get("y"),
+        min_size=(360, 420),
+        resizable=True,
+        on_top=store.data.get("on_top", False),
+        background_color="#14161c",
+    )
+    site.window = webview.create_window("site", SITE_URL, hidden=True)
+    api._main = main_win
+
+    def on_closing():
+        try:
+            store.data["window"] = {"x": main_win.x, "y": main_win.y,
+                                    "w": main_win.width, "h": main_win.height}
+            store.save()
+        except Exception as e:
+            log(f"창 위치 저장 실패: {e}")
+
+    def on_closed():
+        updater.apply_on_exit()   # 받아둔 새 버전이 있으면 종료하면서 교체
+        os._exit(0)  # 숨겨진 조회 창까지 같이 종료
+
+    main_win.events.closing += on_closing
+    main_win.events.closed += on_closed
+
+    def background():
+        threading.Thread(target=apply_window_icon, daemon=True).start()
+        threading.Thread(target=api.game_loop, daemon=True).start()
+        threading.Thread(target=updater.loop, daemon=True).start()
+
+    webview.start(background)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        log(traceback.format_exc())
+        raise

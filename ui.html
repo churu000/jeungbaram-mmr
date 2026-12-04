@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>증바람 MMR</title>
+<style>
+  :root{
+    --bg:#14161c; --panel:#1c1f27; --line:#2a2e39; --text:#e6e8ee; --sub:#8b91a1;
+    --ally:#4c8dff; --enemy:#ff5a6a; --gold:#f2c14e; --ok:#3ecf8e;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:"Malgun Gothic","맑은 고딕",sans-serif;font-size:13px;user-select:none}
+  header{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line)}
+  header h1{font-size:14px;margin:0;flex:1}
+  .pin{display:flex;align-items:center;gap:4px;color:var(--sub);cursor:pointer;font-size:12px}
+  nav{display:flex;border-bottom:1px solid var(--line)}
+  nav button{flex:1;background:none;border:0;color:var(--sub);padding:9px;font:inherit;cursor:pointer;border-bottom:2px solid transparent}
+  button:focus,input:focus,textarea:focus{outline:none}
+  textarea:focus{border-color:var(--gold)}
+  nav button.on{color:var(--text);border-bottom-color:var(--gold)}
+  main{padding:10px 12px}
+  .hidden{display:none!important}
+  .status{display:flex;align-items:center;gap:8px;color:var(--sub);margin-bottom:10px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--sub)}
+  .dot.live{background:var(--ok);box-shadow:0 0 6px var(--ok)}
+  .status .grow{flex:1}
+  .btn{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:6px 10px;font:inherit;cursor:pointer}
+  .btn:hover{border-color:var(--gold)}
+  .btn.primary{background:var(--gold);color:#1a1a1a;border-color:var(--gold);font-weight:bold}
+  .team{background:var(--panel);border-radius:8px;margin-bottom:10px;overflow:hidden}
+  .team-head{display:flex;justify-content:space-between;padding:8px 10px;font-weight:bold}
+  .team.ally .team-head{border-left:3px solid var(--ally)}
+  .team.enemy .team-head{border-left:3px solid var(--enemy)}
+  .avg{color:var(--gold)}
+  .row{display:grid;grid-template-columns:78px 1fr auto;gap:8px;align-items:center;padding:6px 10px;border-top:1px solid var(--line)}
+  .row.me{background:#232838}
+  .champ{color:var(--sub);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:text}
+  .mmr{text-align:right;font-weight:bold;min-width:64px}
+  .mmr small{display:block;font-weight:normal;color:var(--sub);font-size:11px}
+  .val{display:inline-flex;align-items:center;gap:4px;justify-content:flex-end}
+  .tier{height:14px;width:auto;flex:none}
+  .muted{color:var(--sub)}
+  .diff{margin:2px 0 10px;text-align:center;color:var(--sub)}
+  .diff b{color:var(--text)}
+  textarea{width:100%;height:76px;resize:vertical;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:8px;font:inherit}
+  .actions{display:flex;gap:6px;margin:6px 0 12px}
+  .actions .grow{flex:1}
+  h2{font-size:12px;color:var(--sub);margin:14px 0 6px;font-weight:normal}
+  .saved{display:grid;grid-template-columns:22px 1fr auto 22px;gap:6px;align-items:center;padding:7px 8px;background:var(--panel);border-radius:6px;margin-bottom:4px;cursor:pointer}
+  .saved:hover{outline:1px solid var(--gold)}
+  .star,.del{cursor:pointer;color:var(--sub);text-align:center}
+  .star.on{color:var(--gold)}
+  .del:hover{color:var(--enemy)}
+  .saved .when{color:var(--sub);font-size:11px}
+  .err{color:var(--enemy);margin:6px 0}
+  .empty{color:var(--sub);text-align:center;padding:24px 0}
+  body{padding-bottom:30px}
+  footer{position:fixed;left:0;right:0;bottom:0;padding:6px 12px;text-align:right;font-size:11px;color:var(--sub);background:var(--bg);border-top:1px solid var(--line)}
+  footer b{color:var(--gold);font-weight:normal}
+  .updbar{display:flex;align-items:center;gap:8px;margin:8px 12px 0;padding:8px 10px;border-radius:8px;background:#2a2410;border:1px solid var(--gold);color:var(--text);font-size:12px}
+  .updbar .grow{flex:1}
+  .spin{display:inline-block;width:12px;height:12px;border:2px solid var(--sub);border-top-color:var(--gold);border-radius:50%;animation:s .8s linear infinite;vertical-align:-2px}
+  @keyframes s{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<header>
+  <img src="icon.png" alt="" width="22" height="22" style="border-radius:5px">
+  <h1>증바람 MMR</h1>
+  <label class="pin"><input type="checkbox" id="onTop"> 항상 위</label>
+</header>
+<nav>
+  <button id="tabGame" class="on">실시간 게임</button>
+  <button id="tabSearch">아이디 검색</button>
+</nav>
+
+<div id="updBar" class="updbar hidden"><span class="grow" id="updText"></span><button class="btn primary" id="updBtn">지금 업데이트</button></div>
+
+<main id="viewGame">
+  <div class="status">
+    <span class="dot" id="dot"></span>
+    <span id="statusText">대기 중… (픽창이나 게임에 들어가면 자동으로 조회돼요)</span>
+    <span class="grow"></span>
+    <button class="btn hidden" id="refreshBtn">다시 조회</button>
+  </div>
+  <div id="gameErr" class="err hidden"></div>
+  <div id="gameBox"><div class="empty">픽창에서는 우리 팀, 게임이 시작되면 10명 모두의 MMR이 표시됩니다.</div></div>
+</main>
+
+<main id="viewSearch" class="hidden">
+  <textarea id="q" placeholder="닉네임#태그 를 한 줄에 하나씩 (최대 10명)&#10;로비 채팅을 그대로 붙여넣어도 돼요."></textarea>
+  <div class="actions">
+    <span class="grow muted" id="searchMsg"></span>
+    <button class="btn primary" id="searchBtn">검색</button>
+  </div>
+  <div id="results"></div>
+  <h2>저장된 아이디 <span class="muted">(누르면 바로 조회 · ★ 즐겨찾기)</span></h2>
+  <div id="savedList"></div>
+</main>
+
+<footer><span id="ver"></span> · MMR 데이터: 칼바람 분석기(aram-mayhem.com) · made <b>by 츄르를 츄르룹</b></footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt = n => (n === null || n === undefined) ? '-' : Number(n).toLocaleString('ko-KR');
+let api;
+
+/* ---------- 증바람 순위 -> 티어 (상위 %) ---------- */
+const TIERS = [
+  {name:'챌린저',     top:0.05, mark:'C',  c1:'#ffe9a3', c2:'#3fc6e8'},
+  {name:'그랜드마스터', top:0.2,  mark:'GM', c1:'#ff8a8a', c2:'#b3202b'},
+  {name:'마스터',     top:1,    mark:'M',  c1:'#d9a3ff', c2:'#7a32b8'},
+  {name:'다이아몬드',  top:5,    mark:'D',  c1:'#a9c4ff', c2:'#3a64d8'},
+  {name:'에메랄드',   top:12,   mark:'E',  c1:'#8ff0b8', c2:'#169a55'},
+  {name:'플래티넘',   top:25,   mark:'P',  c1:'#9cecdf', c2:'#23897d'},
+  {name:'골드',       top:45,   mark:'G',  c1:'#ffe08a', c2:'#b9861d'},
+  {name:'실버',       top:65,   mark:'S',  c1:'#e3ebf2', c2:'#7d8c99'},
+  {name:'브론즈',     top:85,   mark:'B',  c1:'#e0a77e', c2:'#7f4a26'},
+  {name:'아이언',     top:100,  mark:'I',  c1:'#b5b5b5', c2:'#4d4d4d'},
+];
+function tierOf(rank, siteTier){
+  /* 칼바람 분석기가 매긴 티어만 사용 (없으면 아이콘 없음) */
+  if(!siteTier) return null;
+  const t = TIERS.find(x => x.name === siteTier || x.name.replace('몬드','') === siteTier.replace('몬드',''));
+  if(!t) return null;
+  const n = String(rank || '').replace(/,/g,'').match(/\d+/g);
+  return {...t, pct: n && n.length >= 2 ? (+n[0]) / (+n[1]) * 100 : null};
+}
+let _tierId = 0;
+const TIER_FILES = {'챌린저':'challenger','그랜드마스터':'grandmaster','마스터':'master','다이아몬드':'diamond','에메랄드':'emerald',
+                    '플래티넘':'platinum','골드':'gold','실버':'silver','브론즈':'bronze','아이언':'iron'};
+function tierIcon(t){
+  return `<img class="tier" src="tiers/${TIER_FILES[t.name]}.png" alt="${t.name}" title="${t.name}">`;
+}
+function pctText(p){ return p < 1 ? p.toFixed(2) : p < 10 ? p.toFixed(1) : Math.round(p); }
+/* 점수 칸: 티어 아이콘 + MMR + (티어 · 상위 %) */
+function scoreHtml(found, mmr, rank, siteTier){
+  if(!found && (mmr === null || mmr === undefined)) return '<span class="muted">기록 없음</span>';
+  const t = tierOf(rank, siteTier);
+  const sub = t ? (t.pct != null ? `${t.name} · 상위 ${pctText(t.pct)}%` : `${t.name} · ${rank || ''}`) : (rank || '');
+  return `<span class="val">${t ? tierIcon(t) : ''}${fmt(mmr)}</span>${sub ? `<small title="${esc(rank)}">${esc(sub)}</small>` : ''}`;
+}
+
+/* ---------- 탭 ---------- */
+function showTab(name){
+  $('tabGame').classList.toggle('on', name==='game');
+  $('tabSearch').classList.toggle('on', name==='search');
+  $('viewGame').classList.toggle('hidden', name!=='game');
+  $('viewSearch').classList.toggle('hidden', name!=='search');
+}
+$('tabGame').onclick = () => showTab('game');
+$('tabSearch').onclick = () => showTab('search');
+
+/* ---------- 실시간 게임 ---------- */
+function avg(list){
+  const v = list.filter(p => p.mmr !== null && p.mmr !== undefined).map(p => p.mmr);
+  return v.length ? Math.round(v.reduce((a,b)=>a+b,0)/v.length) : null;
+}
+function teamHtml(title, cls, players, loading){
+  const a = avg(players);
+  const rows = players.map(p => `
+    <div class="row ${p.me?'me':''}">
+      <span class="champ">${esc(p.champ)}</span>
+      <span class="name" title="${p.hidden?'':esc(p.name)}">${p.hidden?'<span class="muted">이름 비공개</span>':esc(p.name)}${p.me?' <span class="muted">(나)</span>':''}</span>
+      <span class="mmr">${p.hidden ? '<span class="muted">-</span>' : loading ? '<span class="spin"></span>' : scoreHtml(p.found, p.mmr, p.rank, p.tier)}</span>
+    </div>`).join('');
+  return `<div class="team ${cls}">
+    <div class="team-head"><span>${title}</span><span class="avg">${loading?'':'평균 '+fmt(a)}</span></div>${rows}</div>`;
+}
+function renderGame(game, loading){
+  if(!game){ return; }
+  const ally = game.players.filter(p => p.ally), enemy = game.players.filter(p => !p.ally);
+  let diff = '';
+  if(!loading){
+    const a = avg(ally), e = avg(enemy);
+    if(a !== null && e !== null){
+      const d = a - e;
+      diff = `<div class="diff">평균 차이 <b style="color:${d>=0?'var(--ally)':'var(--enemy)'}">${d>=0?'+':''}${fmt(d)}</b> (우리 팀 기준)</div>`;
+    }
+  }
+  const pick = game.phase === 'champselect';
+  const enemyHtml = pick
+    ? `<div class="team enemy"><div class="team-head"><span>상대 팀</span></div><div class="empty" style="padding:14px 0">게임이 시작되면 자동으로 표시돼요</div></div>`
+    : teamHtml('상대 팀','enemy',enemy,loading);
+  $('gameBox').innerHTML = teamHtml('우리 팀','ally',ally,loading) + diff + enemyHtml;
+  $('gameErr').classList.toggle('hidden', !game.error);
+  $('gameErr').textContent = game.error || '';
+}
+const MODE_NAMES = {KIWI:'증바람', ARAM:'칼바람', CLASSIC:'소환사의 협곡', CHERRY:'아레나', URF:'우르프'};
+function phaseLabel(game){
+  const m = MODE_NAMES[game.mode] || game.mode;
+  return (game.phase === 'champselect' ? '픽창' : '게임 중') + (m ? ' · ' + m : '');
+}
+window.onGameLoading = game => {
+  $('dot').classList.add('live');
+  $('statusText').textContent = `${phaseLabel(game)} — 조회하는 중…`;
+  $('refreshBtn').classList.add('hidden');
+  renderGame(game, true);
+  showTab('game');
+};
+window.onGameResult = game => {
+  $('dot').classList.add('live');
+  $('statusText').textContent = phaseLabel(game);
+  $('refreshBtn').classList.remove('hidden');
+  renderGame(game, false);
+};
+window.onGameEnd = () => {
+  $('dot').classList.remove('live');
+  $('statusText').textContent = '대기 중 — 마지막 결과를 보여주고 있어요';
+  $('refreshBtn').classList.add('hidden');
+};
+$('refreshBtn').onclick = () => api.refresh_game();
+
+/* ---------- 아이디 검색 / 저장 ---------- */
+function renderResults(results){
+  $('results').innerHTML = results.length ? `<div class="team"><div class="team-head"><span>검색 결과</span></div>` +
+    results.map(r => `<div class="row" style="grid-template-columns:1fr auto">
+      <span class="name">${esc(r.name)}</span>
+      <span class="mmr">${scoreHtml(r.found, r.mmr, r.rank, r.tier)}</span>
+    </div>`).join('') + `</div>` : '';
+}
+function renderSaved(list){
+  if(!list || !list.length){
+    $('savedList').innerHTML = '<div class="empty">아직 저장된 아이디가 없어요.<br>검색하면 자동으로 저장됩니다.</div>';
+    return;
+  }
+  $('savedList').innerHTML = list.map((s,i) => `
+    <div class="saved" data-i="${i}">
+      <span class="star ${s.fav?'on':''}" data-act="fav">★</span>
+      <span class="name">${esc(s.name)}<br><span class="when">${esc(s.last_at||'')} 조회</span></span>
+      <span class="mmr">${s.mmr!=null ? scoreHtml(true, s.mmr, s.rank, s.tier) : '<span class="muted">-</span>'}</span>
+      <span class="del" data-act="del" title="삭제">✕</span>
+    </div>`).join('');
+  $('savedList').querySelectorAll('.saved').forEach(el => {
+    const item = list[+el.dataset.i];
+    el.onclick = async ev => {
+      const act = ev.target.dataset.act;
+      if(act === 'fav'){ renderSaved(await api.toggle_fav(item.name)); return; }
+      if(act === 'del'){ renderSaved(await api.remove_saved(item.name)); return; }
+      $('q').value = item.name;
+      doSearch();
+    };
+  });
+}
+async function doSearch(){
+  const text = $('q').value.trim();
+  if(!text) return;
+  $('searchBtn').disabled = true;
+  $('searchMsg').innerHTML = '<span class="spin"></span> 조회 중…';
+  try{
+    const res = await api.search(text);
+    if(res.error){ $('searchMsg').innerHTML = `<span class="err">${esc(res.error)}</span>`; return; }
+    $('searchMsg').textContent = '';
+    renderResults(res.results);
+    renderSaved(res.saved);
+  } finally {
+    $('searchBtn').disabled = false;
+  }
+}
+$('searchBtn').onclick = doSearch;
+$('q').addEventListener('keydown', e => { if(e.key === 'Enter' && e.ctrlKey) doSearch(); });
+
+$('onTop').onchange = e => api.set_on_top(e.target.checked);
+
+window.onSavedUpdate = list => renderSaved(list);
+window.onUpdateReady = info => {
+  $('updText').textContent = info.auto
+    ? `새 버전 ${info.version} 준비 완료! 지금 업데이트하거나, 앱을 닫으면 자동으로 적용돼요.`
+    : `새 버전 ${info.version}이 나왔어요.`;
+  $('updBtn').classList.toggle('hidden', !info.auto);
+  $('updBar').classList.remove('hidden');
+};
+$('updBtn').onclick = () => { $('updText').textContent = '업데이트 중… 잠시 후 다시 켜져요'; api.update_now(); };
+
+/* ---------- 시작 ---------- */
+window.addEventListener('pywebviewready', async () => {
+  api = window.pywebview.api;
+  const st = await api.init();
+  $('onTop').checked = !!st.on_top;
+  $('ver').textContent = await api.get_version();
+  renderSaved(st.saved);
+  if(st.game){ window.onGameResult(st.game); }
+});
+</script>
+</body>
+</html>
