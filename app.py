@@ -743,8 +743,10 @@ class MyMmr:
         d.setdefault("mmr_history", [])
         d.setdefault("games", [])
         self._lock = threading.Lock()
+        self._sync_lock = threading.Lock()   # 전적 불러오기는 한 번에 하나만
         self.assets = Assets(lcu)
         self._me_puuid = None
+        self._dedupe()
         self._diag_done = False
 
     # ---- 내 아이디
@@ -862,9 +864,31 @@ class MyMmr:
             "enemies": [x for x in people if not x["ally"]],
         }
 
+    def _dedupe(self):
+        """같은 게임이 두 번 저장된 경우 하나만 남김 (정보가 더 많은 쪽)"""
+        with self._lock:
+            best = {}
+            for g in self.store.data.get("games", []):
+                k = g.get("id")
+                score = len(g.get("mmrs") or {}) + (1 if g.get("impact") else 0)
+                if k not in best or score > best[k][0]:
+                    best[k] = (score, g)
+            if len(best) != len(self.store.data.get("games", [])):
+                log(f"중복 게임 정리: {len(self.store.data['games']) - len(best)}개")
+                self.store.data["games"] = sorted((v[1] for v in best.values()), key=lambda x: x.get("t", ""))
+                self.store.save()
+
     def sync_games(self):
         if not self.store.data.get("my_id"):
             return 0
+        if not self._sync_lock.acquire(blocking=False):
+            return 0   # 이미 다른 곳에서 불러오는 중
+        try:
+            return self._sync_games()
+        finally:
+            self._sync_lock.release()
+
+    def _sync_games(self):
         try:
             self.detect_id()
             lst = self.lcu.get("/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=40")
@@ -887,6 +911,8 @@ class MyMmr:
                 continue
             if rec:
                 with self._lock:
+                    if any(x.get("id") == rec["id"] for x in self.store.data["games"]):
+                        continue
                     self.store.data["games"].append(rec)
                 added += 1
         # 예전에 저장된 게임은 상세를 다시 받아 영향력 채우기 (한 번에 최대 60판)
