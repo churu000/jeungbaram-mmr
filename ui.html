@@ -663,7 +663,7 @@ function personHtml(p, g, me){
     <span style="overflow:hidden;text-overflow:ellipsis">${p.name ? esc(p.name) : '<span>이름 비공개</span>'}</span>${r}</div>`;
 }
 const OPEN = new Set();   // 펼쳐 둔 게임
-function impClass(v){ return v == null ? '' : v >= 25 ? 'hi' : v < 15 ? 'lo' : ''; }
+function impClass(v){ return v == null ? '' : v >= 75 ? 'hi' : v < 55 ? 'lo' : ''; }   // 킬 관여율 기준
 const pct = v => v == null ? '-' : `${Math.round(v)}%`;
 function gameHtml(g){
   const augs = (g.augs || []).map(a => ic('a:'+a.id, a.name, 'a ' + (a.rarity || ''), a.desc || '', a.rarity)).join('');
@@ -682,14 +682,14 @@ function gameHtml(g){
       ${g.champ_id ? ic('c:'+g.champ_id, g.champ, 'c') : ''}
       <div class="mid">
         <div><span class="champ2">${esc(g.champ)}</span> <span class="muted">${esc(g.kda)}</span>
-          ${im.score != null ? `<span class="imp ${impClass(im.score)}" title="영향력: 우리 팀 안에서 내 몫 (5명이 같으면 20%)">영향력 ${pct(im.score)}</span>` : ''}
+          ${im.kp != null ? `<span class="imp ${impClass(im.kp)}" title="영향력 = 킬 관여율: 우리 팀 킬 중 내가 킬이나 어시스트로 참여한 비율">영향력 ${pct(im.kp)}</span>` : ''}
           <span class="muted" style="float:right">${esc((g.t||'').slice(11,16))} · ${Math.round((g.dur||0)/60)}분</span></div>
         <div class="icons">${augs}${augs && items ? '<span class="sep"></span>' : ''}${items}</div>
       </div>
       <span class="chev">▼</span>
     </div>
     <div class="gdet">
-      ${im.score != null ? `<div class="impd">영향력 <b>${pct(im.score)}</b> <span>(팀 평균 20%)</span> · 딜량 ${pct(im.dmg)} · 받은 피해 ${pct(im.taken)} · 킬+어시 ${pct(im.ka)} · 킬 관여율 ${pct(im.kp)}</div>` : ''}
+      ${im.kp != null ? `<div class="impd">영향력(킬 관여율) <b>${pct(im.kp)}</b> · 팀 내 딜량 ${pct(im.dmg)} · 받은 피해 ${pct(im.taken)}</div>` : ''}
       <div class="teams">
         <div class="ally"><div class="h">우리 팀 ${aAvg != null ? `<span class="avg">· 평균 ${fmt(aAvg)}</span>` : ''}</div>${allies.map((p, i) => personHtml(p, g, i === 0)).join('')}</div>
         <div class="enemy"><div class="h">상대 팀 ${eAvg != null ? `<span class="avg">· 평균 ${fmt(eAvg)}</span>` : ''}</div>${enemies.map(p => personHtml(p, g)).join('')}</div>
