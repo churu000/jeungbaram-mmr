@@ -112,6 +112,12 @@
   .ic.i{width:22px;height:22px}
   .ic.a{width:22px;height:22px;border-radius:50%;border:2px solid #555}
   .ic.a.kSilver{border-color:#b8c4d0}.ic.a.kGold{border-color:#e0b04a}.ic.a.kPrismatic{border-color:#c58cff}
+  .ictip{position:fixed;z-index:50;max-width:260px;pointer-events:none;background:#0f1116;border:1px solid #3a3f4c;border-radius:8px;padding:8px 10px;font-size:12px;line-height:1.45;box-shadow:0 4px 14px rgba(0,0,0,.5)}
+  .ictip .nm{font-weight:bold;font-size:13px;margin-bottom:2px}
+  .ictip .rr{font-size:11px;margin-bottom:4px}
+  .ictip .ds{color:#c3c7d2;white-space:pre-line}
+  .mate .chs{display:flex;gap:3px;margin-top:3px}
+  .mate .chs .ic.cs{width:22px;height:22px}
   .gsum{display:flex;align-items:center;gap:8px;cursor:pointer}
   .gsum .mid{flex:1;min-width:0}
   .gsum .icons{display:flex;flex-wrap:wrap;gap:3px;margin-top:3px;align-items:center}
@@ -542,10 +548,30 @@ function renderChart(days){
 
 /* 그림: 처음엔 빈 칸으로 그리고, 앱에서 받아와 채움 (PC에 저장돼 다음부터 바로 나옴) */
 const ICON = {};
-function ic(key, title, cls){
+function ic(key, title, cls, desc, rarity){
   const src = ICON[key];
-  return `<img class="ic ${cls}" data-k="${key}" ${src ? `src="${src}"` : ''} alt="" title="${esc(title || '')}">`;
+  const tip = desc != null ? `data-nm="${esc(title || '')}" data-ds="${esc(desc || '')}" data-rr="${esc(rarity || '')}"` : `title="${esc(title || '')}"`;
+  return `<img class="ic ${cls}" data-k="${key}" ${src ? `src="${src}"` : ''} alt="" ${tip}>`;
 }
+/* 증강·아이템 위에 올리면 이름 + 설명 */
+const RARITY = {kSilver:['실버 증강','#b8c4d0'], kGold:['골드 증강','#e0b04a'], kPrismatic:['프리즘 증강','#c58cff']};
+const icTip = document.createElement('div'); icTip.className = 'ictip hidden'; document.body.appendChild(icTip);
+document.addEventListener('mouseover', e => {
+  const im = e.target.closest && e.target.closest('img.ic[data-nm]');
+  if(!im){ icTip.classList.add('hidden'); return; }
+  icTip.textContent = '';
+  const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = im.dataset.nm; icTip.append(nm);
+  const r = RARITY[im.dataset.rr];
+  if(r){ const rr = document.createElement('div'); rr.className = 'rr'; rr.textContent = r[0]; rr.style.color = r[1]; icTip.append(rr); }
+  if(im.dataset.ds){ const ds = document.createElement('div'); ds.className = 'ds'; ds.textContent = im.dataset.ds; icTip.append(ds); }
+  icTip.classList.remove('hidden');
+  const b = im.getBoundingClientRect();
+  let x = b.left, y = b.bottom + 6;
+  if(x + icTip.offsetWidth > innerWidth - 6) x = innerWidth - 6 - icTip.offsetWidth;
+  if(y + icTip.offsetHeight > innerHeight - 6) y = b.top - 6 - icTip.offsetHeight;
+  icTip.style.left = Math.max(6, x) + 'px'; icTip.style.top = Math.max(6, y) + 'px';
+});
+document.addEventListener('scroll', () => icTip.classList.add('hidden'), true);
 async function fillIcons(root){
   const need = [...new Set([...root.querySelectorAll('img.ic[data-k]')].map(x => x.dataset.k).filter(k => !(k in ICON)))];
   for(let i = 0; i < need.length; i += 40){
@@ -560,8 +586,8 @@ function personHtml(p){
 }
 const OPEN = new Set();   // 펼쳐 둔 게임
 function gameHtml(g){
-  const augs = (g.augs || []).map(a => ic('a:'+a.id, a.name, 'a ' + (a.rarity || ''))).join('');
-  const items = (g.items || []).map(it => ic('i:'+it.id, it.name, 'i')).join('');
+  const augs = (g.augs || []).map(a => ic('a:'+a.id, a.name, 'a ' + (a.rarity || ''), a.desc || '', a.rarity)).join('');
+  const items = (g.items || []).map(it => ic('i:'+it.id, it.name, 'i', it.desc || '')).join('');
   return `<div class="game ${g.win?'win':'lose'} ${OPEN.has(g.id)?'open':''}" data-id="${g.id}">
     <div class="gsum">
       <span class="badge ${g.win?'win':'lose'}">${g.win?'승리':'패배'}</span>
@@ -574,8 +600,6 @@ function gameHtml(g){
       <span class="chev">▼</span>
     </div>
     <div class="gdet">
-      <div class="lbl">증강</div><div class="names">${(g.augs||[]).map(a => esc(a.name)).join(', ') || '-'}</div>
-      <div class="lbl">아이템</div><div class="names">${(g.items||[]).map(it => esc(it.name)).join(', ') || '-'}</div>
       <div class="teams">
         <div class="ally"><div class="h">우리 팀</div>${(g.allies||[]).map(personHtml).join('')}</div>
         <div class="enemy"><div class="h">상대 팀</div>${(g.enemies||[]).map(personHtml).join('')}</div>
@@ -611,19 +635,22 @@ function renderMates(){
     const key = p.name.replace(/\s+/g,'').toLowerCase();
     (m[key] ||= {name: p.name, n: 0, w: 0, champs: {}});
     m[key].n++; if(g.win) m[key].w++;
-    m[key].champs[p.champ] = (m[key].champs[p.champ] || 0) + 1;
+    const ck = p.champ_id || p.champ;
+    (m[key].champs[ck] ||= {id: p.champ_id, name: p.champ, n: 0}).n++;
   }));
   const list = Object.values(m).filter(x => x.n >= MIN_TOGETHER).map(x => ({...x, net: x.w - (x.n - x.w), rate: Math.round(x.w / x.n * 100)}));
   const row = x => {
-    const top = Object.entries(x.champs).sort((a,b) => b[1]-a[1]).slice(0,3).map(e => e[0]).join(', ');
+    const top = Object.values(x.champs).sort((a,b) => b.n - a.n).slice(0,5);
+    const chs = top.map(c => c.id ? ic('c:'+c.id, `${c.name} ${c.n}판`, 'cs') : `<span class="muted">${esc(c.name)}</span>`).join('');
     return `<div class="mate"><span class="n">${esc(x.name)}</span><span class="v ${x.net>=0?'up':'down'}">승률 ${x.rate}%</span>
-      <span class="s">같이 ${x.n}판 · ${x.w}승 ${x.n-x.w}패 · 주로 ${esc(top)}</span></div>`;
+      <span class="s">같이 ${x.n}판 · ${x.w}승 ${x.n-x.w}패 · 주 챔피언</span><span class="chs" style="grid-column:1/3">${chs}</span></div>`;
   };
   const up = list.filter(x => x.net > 0).sort((a,b) => b.net - a.net || b.rate - a.rate).slice(0,5);
   const down = list.filter(x => x.net < 0).sort((a,b) => a.net - b.net || a.rate - b.rate).slice(0,5);
   const none = msg => `<div class="empty" style="padding:10px 0">${msg}</div>`;
   $('myUp').innerHTML = up.length ? up.map(row).join('') : none(list.length ? '이긴 판이 더 많은 사람이 아직 없어요.' : `이 기간에 ${MIN_TOGETHER}판 이상 같이 한 사람이 아직 없어요.`);
   $('myDown').innerHTML = down.length ? down.map(row).join('') : none(list.length ? '진 판이 더 많은 사람이 없어요.' : '');
+  fillIcons($('myUp')); fillIcons($('myDown'));
   $('upCnt').textContent = up.length ? `(${up.length}명)` : '';
   $('downCnt').textContent = down.length ? `(${down.length}명)` : '';
 }

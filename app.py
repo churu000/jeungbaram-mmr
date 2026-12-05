@@ -484,6 +484,17 @@ CDRAGON_ASSETS = "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game
 ASSET_DIR = os.path.join(DATA_DIR, "assets")
 
 
+def _clean_desc(text):
+    """게임 설명의 꾸밈 태그(<br>, <stats> 등)를 없애고 읽기 좋은 글자로"""
+    t = re.sub(r"(?i)<br\s*/?>", "\n", str(text or ""))
+    t = re.sub(r"(?i)</(li|p|passive|active|stats|mainText)>", "\n", t)
+    t = re.sub(r"<[^>]+>", "", t)
+    t = re.sub(r"[ \t]+", " ", t)
+    t = re.sub(r" *\n *", "\n", t)
+    t = re.sub(r"\n\s*\n+", "\n", t)
+    return t.strip()
+
+
 class Assets:
     """롤 클라이언트(켜져 있을 때) 또는 CommunityDragon에서 이름/그림을 받아 PC에 저장해 두고 씀"""
     FILES = {"champs": "champion-summary.json", "items": "items.json", "augs": "cherry-augments.json"}
@@ -515,10 +526,11 @@ class Assets:
                     continue
                 out[i] = {"name": x.get("name", ""), "icon": x.get("squarePortraitPath") or f"/lol-game-data/assets/v1/champion-icons/{i}.png"}
             elif kind == "items":
-                out[i] = {"name": x.get("name", ""), "icon": x.get("iconPath", "")}
+                out[i] = {"name": x.get("name", ""), "icon": x.get("iconPath", ""), "desc": _clean_desc(x.get("description", ""))}
             else:
                 out[i] = {"name": x.get("nameTRA") or x.get("name", ""), "icon": x.get("augmentSmallIconPath") or x.get("augmentLargeIconPath", ""),
-                          "rarity": x.get("rarity", "")}
+                          "rarity": x.get("rarity", ""),
+                          "desc": _clean_desc(x.get("summaryDescription") or x.get("descriptionTRA") or x.get("description", ""))}
         return out
 
     def ensure(self, kind):
@@ -528,7 +540,7 @@ class Assets:
         with self._lock:
             if self.meta.get(kind):
                 return self.meta[kind]
-            cache = os.path.join(ASSET_DIR, kind + ".json")
+            cache = os.path.join(ASSET_DIR, kind + ".v2.json")
             fresh = os.path.exists(cache) and time.time() - os.path.getmtime(cache) < 86400
             if fresh:
                 try:
@@ -763,11 +775,14 @@ class MyMmr:
         person = lambda p: {"name": p.get("name", ""), "champ": p.get("champ", ""),
                             "champ_id": p.get("champ_id") or A.champ_id(p.get("champ"))}
         augs_meta = A.ensure("augs")
+        items_meta = A.ensure("items")
         return {**{k: g.get(k) for k in ("id", "t", "dur", "mode", "win", "kda")},
                 "champ": g.get("champ", ""), "champ_id": cid,
-                "items": [{"id": i, "name": A.name("items", i, f"아이템 {i}")} for i in item_ids],
+                "items": [{"id": i, "name": A.name("items", i, f"아이템 {i}"),
+                           "desc": (items_meta.get(i) or {}).get("desc", "")} for i in item_ids],
                 "augs": [{"id": a, "name": A.name("augs", a, f"증강 {a}"),
-                          "rarity": (augs_meta.get(a) or {}).get("rarity", "")} for a in aug_ids],
+                          "rarity": (augs_meta.get(a) or {}).get("rarity", ""),
+                          "desc": (augs_meta.get(a) or {}).get("desc", "")} for a in aug_ids],
                 "allies": [person(p) for p in g.get("allies", [])],
                 "enemies": [person(p) for p in g.get("enemies", [])]}
 
