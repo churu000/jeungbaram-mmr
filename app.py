@@ -295,6 +295,20 @@ class Lcu:
             self.port = None  # 클라이언트 재시작 등 -> 다음에 다시 연결
             raise
 
+    def get_raw(self, path):
+        """그림 같은 파일을 그대로 받기"""
+        if not self.port and not self._connect():
+            raise ConnectionError("롤 클라이언트 없음")
+        req = urllib.request.Request(f"https://127.0.0.1:{self.port}{path}", headers={"Authorization": self.auth})
+        try:
+            with _opener.open(req, timeout=6) as r:
+                return r.read()
+        except urllib.error.HTTPError:
+            raise
+        except Exception:
+            self.port = None
+            raise
+
     def champ_name(self, cid):
         if not cid:
             return ""
@@ -464,6 +478,124 @@ class SiteLookup:
         return out
 
 
+# ---------------------------------------------------------------- 게임 그림/이름 (챔피언·아이템·증강)
+CDRAGON_DATA = "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/ko_kr/v1/"
+CDRAGON_ASSETS = "https://raw.communitydragon.org/latest/plugins/rcp-be-lol-game-data/global/default/"
+ASSET_DIR = os.path.join(DATA_DIR, "assets")
+
+
+class Assets:
+    """롤 클라이언트(켜져 있을 때) 또는 CommunityDragon에서 이름/그림을 받아 PC에 저장해 두고 씀"""
+    FILES = {"champs": "champion-summary.json", "items": "items.json", "augs": "cherry-augments.json"}
+
+    def __init__(self, lcu):
+        self.lcu = lcu
+        self.meta = {}           # kind -> {id: {"name":..., "icon":..., "rarity":...}}
+        self._tried = {}
+        self._lock = threading.Lock()
+        os.makedirs(os.path.join(ASSET_DIR, "icons"), exist_ok=True)
+
+    def _fetch_json(self, fname):
+        try:
+            return self.lcu.get("/lol-game-data/assets/v1/" + fname)
+        except Exception:
+            pass
+        req = urllib.request.Request(CDRAGON_DATA + fname, headers={"User-Agent": "JeungbaramMMR"})
+        with _web_open(req, 20) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def _parse(self, kind, rows):
+        out = {}
+        for x in rows or []:
+            i = x.get("id")
+            if i is None:
+                continue
+            if kind == "champs":
+                if i <= 0:
+                    continue
+                out[i] = {"name": x.get("name", ""), "icon": x.get("squarePortraitPath") or f"/lol-game-data/assets/v1/champion-icons/{i}.png"}
+            elif kind == "items":
+                out[i] = {"name": x.get("name", ""), "icon": x.get("iconPath", "")}
+            else:
+                out[i] = {"name": x.get("nameTRA") or x.get("name", ""), "icon": x.get("augmentSmallIconPath") or x.get("augmentLargeIconPath", ""),
+                          "rarity": x.get("rarity", "")}
+        return out
+
+    def ensure(self, kind):
+        """목록이 없으면 불러옴 (실패하면 1분 뒤 다시 시도). PC에 저장된 목록은 하루 동안 그대로 사용"""
+        if self.meta.get(kind):
+            return self.meta[kind]
+        with self._lock:
+            if self.meta.get(kind):
+                return self.meta[kind]
+            cache = os.path.join(ASSET_DIR, kind + ".json")
+            fresh = os.path.exists(cache) and time.time() - os.path.getmtime(cache) < 86400
+            if fresh:
+                try:
+                    with open(cache, encoding="utf-8") as f:
+                        self.meta[kind] = {int(k): v for k, v in json.load(f).items()}
+                        return self.meta[kind]
+                except Exception:
+                    pass
+            if time.time() - self._tried.get(kind, 0) < 60:
+                return self.meta.get(kind, {})
+            self._tried[kind] = time.time()
+            try:
+                parsed = self._parse(kind, self._fetch_json(self.FILES[kind]))
+                if parsed:
+                    self.meta[kind] = parsed
+                    with open(cache, "w", encoding="utf-8") as f:
+                        json.dump(parsed, f, ensure_ascii=False)
+            except Exception as e:
+                log(f"{kind} 목록 불러오기 실패: {e}")
+                if os.path.exists(cache):   # 오래된 저장본이라도 사용
+                    try:
+                        with open(cache, encoding="utf-8") as f:
+                            self.meta[kind] = {int(k): v for k, v in json.load(f).items()}
+                    except Exception:
+                        pass
+            return self.meta.get(kind, {})
+
+    def name(self, kind, i, default=""):
+        return (self.ensure(kind).get(i) or {}).get("name") or default
+
+    def champ_id(self, name):
+        if not name:
+            return None
+        for i, v in self.ensure("champs").items():
+            if v.get("name") == name:
+                return i
+        return None
+
+    def icon(self, kind, i):
+        """그림을 data URI로 (PC에 저장해 두고 재사용)"""
+        import base64
+        info = self.ensure(kind).get(i)
+        path = (info or {}).get("icon") or ""
+        if not path:
+            return ""
+        fn = os.path.join(ASSET_DIR, "icons", re.sub(r"[^\w.-]", "_", f"{kind}_{i}") + ".png")
+        if not os.path.exists(fn):
+            data = None
+            try:
+                data = self.lcu.get_raw(path)
+            except Exception:
+                pass
+            if not data:
+                rel = path.split("/lol-game-data/assets/", 1)[-1].lower()
+                try:
+                    req = urllib.request.Request(CDRAGON_ASSETS + rel, headers={"User-Agent": "JeungbaramMMR"})
+                    with _web_open(req, 15) as r:
+                        data = r.read()
+                except Exception as e:
+                    log(f"그림 불러오기 실패 {kind} {i}: {e}")
+                    return ""
+            with open(fn, "wb") as f:
+                f.write(data)
+        with open(fn, "rb") as f:
+            return "data:image/png;base64," + base64.b64encode(f.read()).decode()
+
+
 # ---------------------------------------------------------------- MY MMR (내 MMR 기록 + 내 게임 기록)
 SNAPSHOT_HOURS = 3          # 앱이 켜져 있으면 이 간격으로 내 MMR 기록
 GAME_MODES = ("KIWI",)      # 증바람(아수라장)만 기록
@@ -486,7 +618,7 @@ class MyMmr:
         d.setdefault("mmr_history", [])
         d.setdefault("games", [])
         self._lock = threading.Lock()
-        self._items, self._augs = None, None
+        self.assets = Assets(lcu)
         self._me_puuid = None
         self._diag_done = False
 
@@ -540,26 +672,6 @@ class MyMmr:
         return point
 
     # ---- 내 게임 기록 (롤 클라이언트)
-    def _load_assets(self):
-        if self._items is None:
-            self._items = {}
-            try:
-                for it in self.lcu.get("/lol-game-data/assets/v1/items.json"):
-                    self._items[it["id"]] = it.get("name", "")
-            except Exception as e:
-                log(f"아이템 이름 불러오기 실패: {e}")
-        if self._augs is None:
-            self._augs = {}
-            for path in ("/lol-game-data/assets/v1/kiwi-augments.json", "/lol-game-data/assets/v1/cherry-augments.json"):
-                try:
-                    for a in self.lcu.get(path):
-                        name = a.get("nameTRA") or a.get("name") or ""
-                        if a.get("id") is not None and name and a["id"] not in self._augs:
-                            self._augs[a["id"]] = name
-                    self.lcu.diag(f"증강 이름 목록 불러옴: {path}")
-                except Exception as e:
-                    self.lcu.diag(f"증강 이름 목록 없음: {path} ({e})")
-
     def _parse_game(self, d):
         idents = {pi.get("participantId"): (pi.get("player") or {}) for pi in d.get("participantIdentities", [])}
         my = norm(self.store.data.get("my_id", ""))
@@ -584,7 +696,7 @@ class MyMmr:
                 continue
             pl = idents.get(p.get("participantId"), {})
             name = f'{pl["gameName"]}#{pl["tagLine"]}' if pl.get("gameName") and pl.get("tagLine") else ""
-            people.append({"name": name, "champ": self.lcu.champ_name(p.get("championId")),
+            people.append({"name": name, "champ": self.lcu.champ_name(p.get("championId")), "champ_id": p.get("championId"),
                            "ally": p.get("teamId") == me.get("teamId")})
         created = d.get("gameCreation") or 0
         return {
@@ -594,9 +706,10 @@ class MyMmr:
             "mode": d.get("gameMode", ""),
             "win": bool(st.get("win")),
             "champ": self.lcu.champ_name(me.get("championId")),
+            "champ_id": me.get("championId"),
             "kda": f'{st.get("kills", 0)}/{st.get("deaths", 0)}/{st.get("assists", 0)}',
-            "items": [self._items.get(i, f"아이템 {i}") for i in (st.get(f"item{n}") for n in range(7)) if i],
-            "augs": [self._augs.get(a, f"증강 {a}") for a in aug_ids if a],
+            "item_ids": [i for i in (st.get(f"item{n}") for n in range(7)) if i],
+            "aug_ids": [a for a in aug_ids if a],
             "allies": [x for x in people if x["ally"]],
             "enemies": [x for x in people if not x["ally"]],
         }
@@ -606,7 +719,6 @@ class MyMmr:
             return 0
         try:
             self.detect_id()
-            self._load_assets()
             lst = self.lcu.get("/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=40")
         except Exception as e:
             if not isinstance(e, ConnectionError):
@@ -638,10 +750,32 @@ class MyMmr:
         return added
 
     # ---- 화면으로 보낼 데이터
+    def _view_game(self, g):
+        """저장된 게임 -> 화면용 (예전 기록은 '아이템 3084' 같은 글자에서 번호를 되살림)"""
+        A = self.assets
+        item_ids = g.get("item_ids")
+        if item_ids is None:
+            item_ids = [int(m) for x in g.get("items", []) for m in re.findall(r"^아이템 (\d+)$", x)]
+        aug_ids = g.get("aug_ids")
+        if aug_ids is None:
+            aug_ids = [int(m) for x in g.get("augs", []) for m in re.findall(r"^증강 (\d+)$", x)]
+        cid = g.get("champ_id") or A.champ_id(g.get("champ"))
+        person = lambda p: {"name": p.get("name", ""), "champ": p.get("champ", ""),
+                            "champ_id": p.get("champ_id") or A.champ_id(p.get("champ"))}
+        augs_meta = A.ensure("augs")
+        return {**{k: g.get(k) for k in ("id", "t", "dur", "mode", "win", "kda")},
+                "champ": g.get("champ", ""), "champ_id": cid,
+                "items": [{"id": i, "name": A.name("items", i, f"아이템 {i}")} for i in item_ids],
+                "augs": [{"id": a, "name": A.name("augs", a, f"증강 {a}"),
+                          "rarity": (augs_meta.get(a) or {}).get("rarity", "")} for a in aug_ids],
+                "allies": [person(p) for p in g.get("allies", [])],
+                "enemies": [person(p) for p in g.get("enemies", [])]}
+
     def data(self):
         d = self.store.data
         h = d.get("mmr_history", [])
-        return {"my_id": d.get("my_id", ""), "history": h, "games": d.get("games", []),
+        return {"my_id": d.get("my_id", ""), "history": h,
+                "games": [self._view_game(g) for g in d.get("games", [])],
                 "current": h[-1] if h else None}
 
     def refresh(self, why="새로고침"):
@@ -739,6 +873,18 @@ class Api:
 
     def my_set_id(self, text):
         return self._my.set_id(text)
+
+    def icons(self, keys):
+        """['c:110', 'i:3084', 'a:2043', ...] -> {키: 그림}"""
+        kinds = {"c": "champs", "i": "items", "a": "augs"}
+        out = {}
+        for k in keys or []:
+            try:
+                t, i = k.split(":", 1)
+                out[k] = self._my.assets.icon(kinds[t], int(i))
+            except Exception:
+                out[k] = ""
+        return out
 
     def my_refresh(self):
         return self._my.refresh("새로고침")

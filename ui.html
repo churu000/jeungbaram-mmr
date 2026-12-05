@@ -106,6 +106,31 @@
   .mate .v{text-align:right;font-weight:bold}
   .mate .s{grid-column:1/3;color:var(--sub);font-size:11px}
   .up{color:#8fb6ff}.down{color:#ff9aa5}
+  .ic{display:inline-block;border-radius:4px;background:#2a2e39;object-fit:cover;vertical-align:middle;flex:none}
+  .ic.c{width:34px;height:34px;border-radius:6px}
+  .ic.cs{width:18px;height:18px;border-radius:50%}
+  .ic.i{width:22px;height:22px}
+  .ic.a{width:22px;height:22px;border-radius:50%;border:2px solid #555}
+  .ic.a.kSilver{border-color:#b8c4d0}.ic.a.kGold{border-color:#e0b04a}.ic.a.kPrismatic{border-color:#c58cff}
+  .gsum{display:flex;align-items:center;gap:8px;cursor:pointer}
+  .gsum .mid{flex:1;min-width:0}
+  .gsum .icons{display:flex;flex-wrap:wrap;gap:3px;margin-top:3px;align-items:center}
+  .gsum .icons .sep{width:6px}
+  .gsum .chev{color:var(--sub);font-size:11px;transition:transform .15s}
+  .game.open .chev{transform:rotate(180deg)}
+  .gdet{display:none;margin-top:8px;border-top:1px solid var(--line);padding-top:8px}
+  .game.open .gdet{display:block}
+  .gdet .lbl{color:var(--sub);font-size:11px;margin:4px 0 2px}
+  .gdet .names{font-size:12px;line-height:1.5}
+  .teams .p{display:flex;align-items:center;gap:4px}
+  .dayhead .btn{padding:2px 8px;font-size:11px}
+  details.fold{margin-top:12px}
+  details.fold>summary{cursor:pointer;color:var(--sub);font-size:12px;list-style:none;display:flex;align-items:center;gap:6px;padding:4px 0}
+  details.fold>summary::-webkit-details-marker{display:none}
+  details.fold>summary::before{content:'▸';transition:transform .15s}
+  details.fold[open]>summary::before{transform:rotate(90deg)}
+  details.fold>summary b{color:var(--text);font-weight:normal}
+
   .spin{display:inline-block;width:12px;height:12px;border:2px solid var(--sub);border-top-color:var(--gold);border-radius:50%;animation:s .8s linear infinite;vertical-align:-2px}
   @keyframes s{to{transform:rotate(360deg)}}
 </style>
@@ -172,11 +197,9 @@
   </div>
   <div class="chartnote">점을 누르면 그날 한 게임을 볼 수 있어요 · MMR: 칼바람 분석기 · 게임 내용: 롤 클라이언트 전적</div>
   <div id="myDay"></div>
-  <h2>같이 하면 MMR이 오르는 사람 <span class="muted">(같이 3판 이상, 선택한 기간)</span></h2>
-  <div id="myUp"></div>
-  <h2>같이 하면 MMR이 떨어지는 사람</h2>
-  <div id="myDown"></div>
-  <div class="chartnote">칼바람 분석기 MMR은 반영까지 몇 시간 걸려서, 사람별 비교는 같이 한 판의 승패(이기면 오르고 지면 내려감)로 계산해요.</div>
+  <details class="fold" id="foldUp"><summary><b>같이 하면 MMR이 오르는 사람</b> <span id="upCnt"></span></summary><div id="myUp"></div></details>
+  <details class="fold" id="foldDown"><summary><b>같이 하면 MMR이 떨어지는 사람</b> <span id="downCnt"></span></summary><div id="myDown"></div></details>
+  <div class="chartnote">선택한 기간에 같은 팀으로 3판 이상 한 사람만 나와요. 칼바람 분석기 MMR은 반영이 몇 시간 늦어서, 같이 한 판의 승패로 비교해요(이기면 MMR이 오르고 지면 내려가요).</div>
 </main>
 
 
@@ -517,30 +540,67 @@ function renderChart(days){
   hit.onclick = ev => { MY.day = days[idxFromEvent(ev)].k; renderMy(); };
 }
 
-function teamHtml2(cls, title, list){
-  return `<div class="${cls}"><div class="h">${title}</div>${list.map(p =>
-    `<div class="p" title="${esc(p.name || '이름 비공개')}">${p.name ? esc(p.name) : '<span>이름 비공개</span>'} <span>${esc(p.champ)}</span></div>`).join('')}</div>`;
+/* 그림: 처음엔 빈 칸으로 그리고, 앱에서 받아와 채움 (PC에 저장돼 다음부터 바로 나옴) */
+const ICON = {};
+function ic(key, title, cls){
+  const src = ICON[key];
+  return `<img class="ic ${cls}" data-k="${key}" ${src ? `src="${src}"` : ''} alt="" title="${esc(title || '')}">`;
+}
+async function fillIcons(root){
+  const need = [...new Set([...root.querySelectorAll('img.ic[data-k]')].map(x => x.dataset.k).filter(k => !(k in ICON)))];
+  for(let i = 0; i < need.length; i += 40){
+    const got = await api.icons(need.slice(i, i + 40));
+    Object.assign(ICON, got);
+    root.querySelectorAll('img.ic[data-k]').forEach(im => { const v = ICON[im.dataset.k]; if(v && !im.src) im.src = v; });
+  }
+}
+function personHtml(p){
+  return `<div class="p" title="${esc(p.name || '이름 비공개')}">${p.champ_id ? ic('c:'+p.champ_id, p.champ, 'cs') : ''}
+    ${p.name ? esc(p.name) : '<span>이름 비공개</span>'}</div>`;
+}
+const OPEN = new Set();   // 펼쳐 둔 게임
+function gameHtml(g){
+  const augs = (g.augs || []).map(a => ic('a:'+a.id, a.name, 'a ' + (a.rarity || ''))).join('');
+  const items = (g.items || []).map(it => ic('i:'+it.id, it.name, 'i')).join('');
+  return `<div class="game ${g.win?'win':'lose'} ${OPEN.has(g.id)?'open':''}" data-id="${g.id}">
+    <div class="gsum">
+      <span class="badge ${g.win?'win':'lose'}">${g.win?'승리':'패배'}</span>
+      ${g.champ_id ? ic('c:'+g.champ_id, g.champ, 'c') : ''}
+      <div class="mid">
+        <div><span class="champ2">${esc(g.champ)}</span> <span class="muted">${esc(g.kda)}</span>
+          <span class="muted" style="float:right">${esc((g.t||'').slice(11,16))} · ${Math.round((g.dur||0)/60)}분</span></div>
+        <div class="icons">${augs}${augs && items ? '<span class="sep"></span>' : ''}${items}</div>
+      </div>
+      <span class="chev">▼</span>
+    </div>
+    <div class="gdet">
+      <div class="lbl">증강</div><div class="names">${(g.augs||[]).map(a => esc(a.name)).join(', ') || '-'}</div>
+      <div class="lbl">아이템</div><div class="names">${(g.items||[]).map(it => esc(it.name)).join(', ') || '-'}</div>
+      <div class="teams">
+        <div class="ally"><div class="h">우리 팀</div>${(g.allies||[]).map(personHtml).join('')}</div>
+        <div class="enemy"><div class="h">상대 팀</div>${(g.enemies||[]).map(personHtml).join('')}</div>
+      </div>
+    </div>
+  </div>`;
 }
 function renderDay(x){
   if(!x){ $('myDay').innerHTML = ''; return; }
   const dt = parseYmd(x.k), prev = prevMmr(x.k);
   const chg = x.p && prev != null ? x.p.mmr - prev : null;
+  const allOpen = x.games.length && x.games.every(g => OPEN.has(g.id));
   let h = `<div class="dayhead"><b>${dt.getMonth()+1}월 ${dt.getDate()}일 (${WD[dt.getDay()]})</b>
-    <span class="muted">${x.games.length ? `${x.games.length}판 ${x.wins}승 ${x.games.length-x.wins}패` : '게임 없음'}${chg != null ? ` · MMR <span class="${chg>=0?'up':'down'}">${sgn(chg)}</span>` : ''}</span></div>`;
-  if(!x.games.length){
-    h += '<div class="empty" style="padding:12px 0">이날 기록된 증바람 게임이 없어요.</div>';
-  } else {
-    h += [...x.games].reverse().map(g => `
-      <div class="game ${g.win?'win':'lose'}">
-        <div class="top"><span class="badge ${g.win?'win':'lose'}">${g.win?'승리':'패배'}</span>
-          <span class="champ2">${esc(g.champ)}</span><span class="muted">${esc(g.kda)}</span>
-          <span class="grow" style="flex:1"></span><span class="muted">${esc((g.t||'').slice(11,16))} · ${Math.round((g.dur||0)/60)}분</span></div>
-        <div class="row2">증강 <b>${g.augs && g.augs.length ? g.augs.map(esc).join(', ') : '-'}</b><br>
-          아이템 <b>${g.items && g.items.length ? g.items.map(esc).join(', ') : '-'}</b></div>
-        <div class="teams">${teamHtml2('ally','우리 팀', g.allies||[])}${teamHtml2('enemy','상대 팀', g.enemies||[])}</div>
-      </div>`).join('');
-  }
-  $('myDay').innerHTML = h;
+    <span class="muted">${x.games.length ? `${x.games.length}판 ${x.wins}승 ${x.games.length-x.wins}패` : '게임 없음'}${chg != null ? ` · MMR <span class="${chg>=0?'up':'down'}">${sgn(chg)}</span>` : ''}
+    ${x.games.length ? `<button class="btn" id="allToggle">${allOpen ? '모두 접기' : '모두 펼치기'}</button>` : ''}</span></div>`;
+  h += x.games.length ? [...x.games].reverse().map(gameHtml).join('')
+                      : '<div class="empty" style="padding:12px 0">이날 기록된 증바람 게임이 없어요.</div>';
+  const box = $('myDay'); box.innerHTML = h;
+  box.querySelectorAll('.game').forEach(el => el.querySelector('.gsum').onclick = () => {
+    const id = +el.dataset.id; el.classList.toggle('open');
+    el.classList.contains('open') ? OPEN.add(id) : OPEN.delete(id);
+  });
+  const t = $('allToggle');
+  if(t) t.onclick = () => { x.games.forEach(g => allOpen ? OPEN.delete(g.id) : OPEN.add(g.id)); renderDay(x); };
+  fillIcons(box);
 }
 
 function renderMates(){
@@ -556,14 +616,16 @@ function renderMates(){
   const list = Object.values(m).filter(x => x.n >= MIN_TOGETHER).map(x => ({...x, net: x.w - (x.n - x.w), rate: Math.round(x.w / x.n * 100)}));
   const row = x => {
     const top = Object.entries(x.champs).sort((a,b) => b[1]-a[1]).slice(0,3).map(e => e[0]).join(', ');
-    return `<div class="mate"><span class="n">${esc(x.name)}</span><span class="v ${x.net>=0?'up':'down'}">${x.net>0?'+':''}${x.net}</span>
-      <span class="s">같이 ${x.n}판 · ${x.w}승 ${x.n-x.w}패 (승률 ${x.rate}%) · 주로 ${esc(top)}</span></div>`;
+    return `<div class="mate"><span class="n">${esc(x.name)}</span><span class="v ${x.net>=0?'up':'down'}">승률 ${x.rate}%</span>
+      <span class="s">같이 ${x.n}판 · ${x.w}승 ${x.n-x.w}패 · 주로 ${esc(top)}</span></div>`;
   };
   const up = list.filter(x => x.net > 0).sort((a,b) => b.net - a.net || b.rate - a.rate).slice(0,5);
   const down = list.filter(x => x.net < 0).sort((a,b) => a.net - b.net || a.rate - b.rate).slice(0,5);
   const none = msg => `<div class="empty" style="padding:10px 0">${msg}</div>`;
   $('myUp').innerHTML = up.length ? up.map(row).join('') : none(list.length ? '이긴 판이 더 많은 사람이 아직 없어요.' : `이 기간에 ${MIN_TOGETHER}판 이상 같이 한 사람이 아직 없어요.`);
   $('myDown').innerHTML = down.length ? down.map(row).join('') : none(list.length ? '진 판이 더 많은 사람이 없어요.' : '');
+  $('upCnt').textContent = up.length ? `(${up.length}명)` : '';
+  $('downCnt').textContent = down.length ? `(${down.length}명)` : '';
 }
 
 window.onSavedUpdate = list => renderSaved(list);
