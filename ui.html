@@ -61,6 +61,49 @@
   footer b{color:var(--gold);font-weight:normal}
   .updbar{display:flex;align-items:center;gap:8px;margin:8px 12px 0;padding:8px 10px;border-radius:8px;background:#2a2410;border:1px solid var(--gold);color:var(--text);font-size:12px}
   .updbar .grow{flex:1}
+  /* ---------- MY MMR ---------- */
+  .myid{display:flex;gap:6px;margin-bottom:10px}
+  .myid input{flex:1;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 8px;font:inherit;user-select:text}
+  .myid input:focus{border-color:var(--gold)}
+  .mycur{display:flex;align-items:center;gap:10px;background:var(--panel);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+  .mycur .big{font-size:20px;font-weight:bold}
+  .mycur .tier{height:20px}
+  .mycur .val{justify-content:flex-start}
+  .mycur .meta{color:var(--sub);font-size:12px}
+  .ranges{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-bottom:8px}
+  .ranges .btn{padding:4px 9px;font-size:12px}
+  .ranges .btn.on{border-color:var(--gold);color:var(--gold)}
+  .ranges input[type=date]{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:3px 4px;font:inherit;font-size:12px;color-scheme:dark}
+  .chartbox{position:relative;background:var(--panel);border-radius:8px;padding:6px 4px 2px}
+  .chartbox svg{display:block;width:100%;height:auto;touch-action:none}
+  .tip{position:absolute;pointer-events:none;background:#0f1116;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px;white-space:nowrap;z-index:2}
+  .tip b{font-size:14px}
+  .tip .k{color:var(--sub)}
+  .chartnote{color:var(--sub);font-size:11px;margin:4px 2px 10px}
+  .dayhead{display:flex;justify-content:space-between;align-items:baseline;margin:12px 0 6px}
+  .dayhead b{font-size:13px}
+  .game{background:var(--panel);border-radius:8px;margin-bottom:6px;padding:8px 10px;border-left:3px solid var(--line)}
+  .game.win{border-left-color:var(--ally)}
+  .game.lose{border-left-color:var(--enemy)}
+  .game .top{display:flex;align-items:center;gap:8px}
+  .badge{font-size:11px;font-weight:bold;padding:1px 6px;border-radius:4px}
+  .badge.win{background:rgba(76,141,255,.18);color:#8fb6ff}
+  .badge.lose{background:rgba(255,90,106,.18);color:#ff9aa5}
+  .game .champ2{font-weight:bold}
+  .game .row2{color:var(--sub);font-size:12px;margin-top:4px;line-height:1.5}
+  .game .row2 b{color:var(--text);font-weight:normal}
+  .teams{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;font-size:12px}
+  .teams div{min-width:0}
+  .teams .h{font-size:11px;font-weight:bold;margin-bottom:2px}
+  .teams .ally .h{color:#8fb6ff}
+  .teams .enemy .h{color:#ff9aa5}
+  .teams .p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .teams .p span{color:var(--sub)}
+  .mate{display:grid;grid-template-columns:1fr auto;gap:2px 8px;background:var(--panel);border-radius:6px;padding:7px 10px;margin-bottom:4px}
+  .mate .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mate .v{text-align:right;font-weight:bold}
+  .mate .s{grid-column:1/3;color:var(--sub);font-size:11px}
+  .up{color:#8fb6ff}.down{color:#ff9aa5}
   .spin{display:inline-block;width:12px;height:12px;border:2px solid var(--sub);border-top-color:var(--gold);border-radius:50%;animation:s .8s linear infinite;vertical-align:-2px}
   @keyframes s{to{transform:rotate(360deg)}}
 </style>
@@ -75,6 +118,7 @@
 <nav>
   <button id="tabGame" class="on">실시간 게임</button>
   <button id="tabSearch">아이디 검색</button>
+  <button id="tabMy">MY MMR</button>
 </nav>
 
 <div id="updBar" class="updbar hidden"><span class="grow" id="updText"></span><button class="btn primary" id="updBtn">지금 업데이트</button></div>
@@ -100,6 +144,33 @@
   <h2>저장된 아이디 <span class="muted">(누르면 바로 조회 · ★ 즐겨찾기)</span></h2>
   <div id="savedList"></div>
 </main>
+
+<main id="viewMy" class="hidden">
+  <div class="myid">
+    <input id="myId" placeholder="내 닉네임#태그 (한 번 저장하면 고정돼요)">
+    <button class="btn primary" id="myIdBtn">저장</button>
+    <button class="btn" id="myRefresh" title="지금 내 MMR과 게임 기록 다시 불러오기">⟳</button>
+  </div>
+  <div id="myCur" class="mycur"></div>
+  <div class="ranges">
+    <button class="btn" data-days="7">7일</button>
+    <button class="btn" data-days="30">30일</button>
+    <button class="btn" data-days="0">전체</button>
+    <input type="date" id="myFrom"> ~ <input type="date" id="myTo">
+  </div>
+  <div class="chartbox" id="myChartBox">
+    <svg id="myChart" viewBox="0 0 400 180" role="img" aria-label="날짜별 내 MMR 그래프"></svg>
+    <div id="myTip" class="tip hidden"></div>
+  </div>
+  <div class="chartnote">점을 누르면 그날 한 게임을 볼 수 있어요 · MMR: 칼바람 분석기 · 게임 내용: 롤 클라이언트 전적</div>
+  <div id="myDay"></div>
+  <h2>같이 하면 MMR이 오르는 사람 <span class="muted">(같이 3판 이상, 선택한 기간)</span></h2>
+  <div id="myUp"></div>
+  <h2>같이 하면 MMR이 떨어지는 사람</h2>
+  <div id="myDown"></div>
+  <div class="chartnote">칼바람 분석기 MMR은 반영까지 몇 시간 걸려서, 사람별 비교는 같이 한 판의 승패(이기면 오르고 지면 내려감)로 계산해요.</div>
+</main>
+
 
 <footer><span id="ver"></span> · MMR 데이터: 칼바람 분석기(aram-mayhem.com) · made <b>by 츄르를 츄르룹</b></footer>
 
@@ -152,9 +223,13 @@ function scoreHtml(found, mmr, rank, siteTier){
 function showTab(name){
   $('tabGame').classList.toggle('on', name==='game');
   $('tabSearch').classList.toggle('on', name==='search');
+  $('tabMy').classList.toggle('on', name==='my');
   $('viewGame').classList.toggle('hidden', name!=='game');
   $('viewSearch').classList.toggle('hidden', name!=='search');
+  $('viewMy').classList.toggle('hidden', name!=='my');
+  if(name === 'my') openMy();
 }
+$('tabMy').onclick = () => showTab('my');
 $('tabGame').onclick = () => showTab('game');
 $('tabSearch').onclick = () => showTab('search');
 
@@ -268,6 +343,206 @@ $('searchBtn').onclick = doSearch;
 $('q').addEventListener('keydown', e => { if(e.key === 'Enter' && e.ctrlKey) doSearch(); });
 
 $('onTop').onchange = e => api.set_on_top(e.target.checked);
+
+/* ---------- MY MMR ---------- */
+const MY = {data:null, from:null, to:null, day:null, days:7};
+const LINE = '#c9922a', SURF = '#1c1f27';
+const pad2 = n => String(n).padStart(2,'0');
+const ymd = d => `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
+const parseYmd = k => { const [y,m,d] = k.split('-').map(Number); return new Date(y, m-1, d); };
+const WD = ['일','월','화','수','목','금','토'];
+const sgn = n => (n > 0 ? '+' : '') + fmt(n);
+const MIN_TOGETHER = 3;
+
+async function openMy(){
+  if(!MY.data){ MY.data = await api.my_get(); setRange(7); }
+  renderMy();
+}
+window.onMyUpdate = d => { MY.data = d; if(!MY.from) setRange(7); renderMy(); };
+
+function setRange(days){
+  MY.days = days;
+  const to = new Date();
+  let from;
+  if(days > 0){ from = new Date(); from.setDate(from.getDate() - (days - 1)); }
+  else {
+    const all = [...(MY.data?.history || []).map(h => h.t), ...(MY.data?.games || []).map(g => g.t)].filter(Boolean).sort();
+    from = all.length ? parseYmd(all[0].slice(0,10)) : new Date();
+  }
+  MY.from = ymd(from); MY.to = ymd(to);
+  $('myFrom').value = MY.from; $('myTo').value = MY.to;
+}
+document.querySelectorAll('.ranges .btn').forEach(b => b.onclick = () => { setRange(+b.dataset.days); MY.day = null; renderMy(); });
+['myFrom','myTo'].forEach(id => $(id).onchange = () => {
+  if(!$('myFrom').value || !$('myTo').value) return;
+  MY.from = $('myFrom').value; MY.to = $('myTo').value;
+  if(MY.from > MY.to) [MY.from, MY.to] = [MY.to, MY.from];
+  MY.days = -1; MY.day = null; renderMy();
+});
+$('myIdBtn').onclick = async () => {
+  const v = $('myId').value.trim(); if(!v) return;
+  $('myIdBtn').disabled = true;
+  try{
+    const r = await api.my_set_id(v);
+    if(r.error){ toast(r.error); return; }
+    MY.data = r; MY.day = null; renderMy(); toast('내 아이디를 저장했어요. MMR을 불러오는 중…');
+  } finally { $('myIdBtn').disabled = false; }
+};
+$('myId').addEventListener('keydown', e => { if(e.key === 'Enter') $('myIdBtn').click(); });
+$('myRefresh').onclick = async () => {
+  const b = $('myRefresh'); b.disabled = true; b.innerHTML = '<span class="spin"></span>';
+  try{ MY.data = await api.my_refresh(); renderMy(); } finally { b.disabled = false; b.textContent = '⟳'; }
+};
+
+/* 기간 안의 날짜별 정보: 그날 마지막 MMR, 게임 수, 승리 수 */
+function buildDays(){
+  const out = [];
+  const h = MY.data.history || [], g = MY.data.games || [];
+  for(let d = parseYmd(MY.from); ymd(d) <= MY.to; d.setDate(d.getDate()+1)){
+    const k = ymd(d);
+    const pts = h.filter(x => x.t.slice(0,10) === k);
+    const gs = g.filter(x => (x.t || '').slice(0,10) === k);
+    out.push({k, p: pts.length ? pts[pts.length-1] : null, games: gs, wins: gs.filter(x => x.win).length});
+  }
+  return out;
+}
+function prevMmr(k){
+  const h = (MY.data.history || []).filter(x => x.t.slice(0,10) < k);
+  return h.length ? h[h.length-1].mmr : null;
+}
+
+function renderMy(){
+  const d = MY.data; if(!d) return;
+  if(document.activeElement !== $('myId')) $('myId').value = d.my_id || '';
+  document.querySelectorAll('.ranges .btn').forEach(b => b.classList.toggle('on', +b.dataset.days === MY.days));
+  // 현재 MMR
+  const c = d.current;
+  if(!d.my_id){
+    $('myCur').innerHTML = '<div class="empty" style="padding:6px 0">내 닉네임#태그를 입력하고 저장하세요. 롤이 켜져 있으면 자동으로 채워져요.</div>';
+  } else if(!c){
+    $('myCur').innerHTML = `<div class="muted">${esc(d.my_id)} — 아직 기록이 없어요. ⟳를 눌러 불러오세요.</div>`;
+  } else {
+    $('myCur').innerHTML = `<div class="mmr" style="text-align:left">${scoreHtml(true, c.mmr, c.rank_text, c.tier).replace('class="val"','class="val big"')}</div>
+      <span class="grow" style="flex:1"></span>
+      <span class="meta" style="text-align:right">${esc(d.my_id)}<br>마지막 기록 ${esc(c.t.slice(5,16).replace('T',' '))}</span>`;
+  }
+  const days = buildDays();
+  if(!MY.day || !days.find(x => x.k === MY.day)){
+    const withGames = days.filter(x => x.games.length);
+    MY.day = (withGames.length ? withGames[withGames.length-1] : days[days.length-1]).k;
+  }
+  renderChart(days);
+  renderDay(days.find(x => x.k === MY.day));
+  renderMates();
+}
+
+function renderChart(days){
+  const svg = $('myChart'), W = 400, H = 180, L = 40, R = 10, T = 12, B = 26;
+  const vals = days.filter(x => x.p).map(x => x.p.mmr);
+  const n = days.length, xAt = i => n === 1 ? (L + W - R) / 2 : L + i * (W - L - R) / (n - 1);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if(!vals.length){ lo = 0; hi = 1; }
+  const padv = Math.max(10, Math.round((hi - lo) * 0.15)); lo -= padv; hi += padv;
+  const yAt = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  let o = '';
+  // 가로 기준선 3개 (흐리게)
+  for(let i = 0; i <= 2; i++){
+    const v = lo + (hi - lo) * i / 2, y = yAt(v);
+    o += `<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="#2a2e39" stroke-width="1"/>`;
+    if(vals.length) o += `<text x="${L-6}" y="${y+3.5}" text-anchor="end" font-size="10" fill="#8b91a1">${fmt(Math.round(v))}</text>`;
+  }
+  // 선택한 날 표시
+  const si = days.findIndex(x => x.k === MY.day);
+  if(si >= 0) o += `<rect x="${xAt(si)-9}" y="${T-4}" width="18" height="${H-T-B+8}" rx="4" fill="rgba(201,146,42,.12)"/>`;
+  // x축 날짜 (최대 7개)
+  const step = Math.max(1, Math.ceil(n / 7));
+  days.forEach((x, i) => {
+    if(i % step && i !== n-1) return;
+    const dt = parseYmd(x.k);
+    o += `<text x="${xAt(i)}" y="${H-8}" text-anchor="middle" font-size="10" fill="${x.k===MY.day?'#e6e8ee':'#8b91a1'}">${dt.getMonth()+1}/${dt.getDate()}</text>`;
+  });
+  // 게임만 있고 MMR 기록 없는 날: 바닥에 작은 점
+  days.forEach((x, i) => { if(x.games.length && !x.p) o += `<circle cx="${xAt(i)}" cy="${H-B}" r="2.5" fill="#8b91a1"/>`; });
+  // 선 + 점
+  const pts = days.map((x, i) => x.p ? [xAt(i), yAt(x.p.mmr)] : null).filter(Boolean);
+  if(pts.length > 1) o += `<path d="M${pts.map(p => p.join(',')).join('L')}" fill="none" stroke="${LINE}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  pts.forEach(p => o += `<circle cx="${p[0]}" cy="${p[1]}" r="4" fill="${LINE}" stroke="${SURF}" stroke-width="2"/>`);
+  if(!vals.length) o += `<text x="${(L+W-R)/2}" y="${H/2}" text-anchor="middle" font-size="12" fill="#8b91a1">이 기간에는 아직 MMR 기록이 없어요</text>`;
+  // 마우스 따라가는 세로선
+  o += `<line id="myCross" x1="0" x2="0" y1="${T-4}" y2="${H-B+4}" stroke="#8b91a1" stroke-width="1" stroke-dasharray="3 3" visibility="hidden"/>`;
+  o += `<rect id="myHit" x="${L-10}" y="0" width="${W-L-R+20}" height="${H}" fill="transparent" style="cursor:pointer"/>`;
+  svg.innerHTML = o;
+
+  const idxFromEvent = ev => {
+    const r = svg.getBoundingClientRect(), x = (ev.clientX - r.left) * W / r.width;
+    let best = 0, bd = 1e9; days.forEach((_, i) => { const dd = Math.abs(xAt(i) - x); if(dd < bd){ bd = dd; best = i; } });
+    return best;
+  };
+  const hit = $('myHit'), tip = $('myTip'), cross = $('myCross');
+  hit.onpointermove = ev => {
+    const i = idxFromEvent(ev), x = days[i], dt = parseYmd(x.k);
+    cross.setAttribute('x1', xAt(i)); cross.setAttribute('x2', xAt(i)); cross.setAttribute('visibility', 'visible');
+    tip.textContent = '';
+    const b = document.createElement('b'); b.textContent = x.p ? fmt(x.p.mmr) : '기록 없음';
+    const k = document.createElement('div'); k.className = 'k';
+    k.textContent = `${dt.getMonth()+1}/${dt.getDate()}(${WD[dt.getDay()]}) · ${x.games.length ? `${x.games.length}판 ${x.wins}승 ${x.games.length-x.wins}패` : '게임 없음'}`;
+    tip.append(b, k); tip.classList.remove('hidden');
+    const box = $('myChartBox').getBoundingClientRect(), sr = svg.getBoundingClientRect();
+    let left = (xAt(i) * sr.width / W) + 10; if(left + tip.offsetWidth > box.width) left -= tip.offsetWidth + 20;
+    tip.style.left = left + 'px'; tip.style.top = '8px';
+  };
+  hit.onpointerleave = () => { tip.classList.add('hidden'); cross.setAttribute('visibility', 'hidden'); };
+  hit.onclick = ev => { MY.day = days[idxFromEvent(ev)].k; renderMy(); };
+}
+
+function teamHtml2(cls, title, list){
+  return `<div class="${cls}"><div class="h">${title}</div>${list.map(p =>
+    `<div class="p" title="${esc(p.name || '이름 비공개')}">${p.name ? esc(p.name) : '<span>이름 비공개</span>'} <span>${esc(p.champ)}</span></div>`).join('')}</div>`;
+}
+function renderDay(x){
+  if(!x){ $('myDay').innerHTML = ''; return; }
+  const dt = parseYmd(x.k), prev = prevMmr(x.k);
+  const chg = x.p && prev != null ? x.p.mmr - prev : null;
+  let h = `<div class="dayhead"><b>${dt.getMonth()+1}월 ${dt.getDate()}일 (${WD[dt.getDay()]})</b>
+    <span class="muted">${x.games.length ? `${x.games.length}판 ${x.wins}승 ${x.games.length-x.wins}패` : '게임 없음'}${chg != null ? ` · MMR <span class="${chg>=0?'up':'down'}">${sgn(chg)}</span>` : ''}</span></div>`;
+  if(!x.games.length){
+    h += '<div class="empty" style="padding:12px 0">이날 기록된 증바람 게임이 없어요.</div>';
+  } else {
+    h += [...x.games].reverse().map(g => `
+      <div class="game ${g.win?'win':'lose'}">
+        <div class="top"><span class="badge ${g.win?'win':'lose'}">${g.win?'승리':'패배'}</span>
+          <span class="champ2">${esc(g.champ)}</span><span class="muted">${esc(g.kda)}</span>
+          <span class="grow" style="flex:1"></span><span class="muted">${esc((g.t||'').slice(11,16))} · ${Math.round((g.dur||0)/60)}분</span></div>
+        <div class="row2">증강 <b>${g.augs && g.augs.length ? g.augs.map(esc).join(', ') : '-'}</b><br>
+          아이템 <b>${g.items && g.items.length ? g.items.map(esc).join(', ') : '-'}</b></div>
+        <div class="teams">${teamHtml2('ally','우리 팀', g.allies||[])}${teamHtml2('enemy','상대 팀', g.enemies||[])}</div>
+      </div>`).join('');
+  }
+  $('myDay').innerHTML = h;
+}
+
+function renderMates(){
+  const games = (MY.data.games || []).filter(g => { const k = (g.t||'').slice(0,10); return k >= MY.from && k <= MY.to; });
+  const m = {};
+  games.forEach(g => (g.allies || []).forEach(p => {
+    if(!p.name) return;
+    const key = p.name.replace(/\s+/g,'').toLowerCase();
+    (m[key] ||= {name: p.name, n: 0, w: 0, champs: {}});
+    m[key].n++; if(g.win) m[key].w++;
+    m[key].champs[p.champ] = (m[key].champs[p.champ] || 0) + 1;
+  }));
+  const list = Object.values(m).filter(x => x.n >= MIN_TOGETHER).map(x => ({...x, net: x.w - (x.n - x.w), rate: Math.round(x.w / x.n * 100)}));
+  const row = x => {
+    const top = Object.entries(x.champs).sort((a,b) => b[1]-a[1]).slice(0,3).map(e => e[0]).join(', ');
+    return `<div class="mate"><span class="n">${esc(x.name)}</span><span class="v ${x.net>=0?'up':'down'}">${x.net>0?'+':''}${x.net}</span>
+      <span class="s">같이 ${x.n}판 · ${x.w}승 ${x.n-x.w}패 (승률 ${x.rate}%) · 주로 ${esc(top)}</span></div>`;
+  };
+  const up = list.filter(x => x.net > 0).sort((a,b) => b.net - a.net || b.rate - a.rate).slice(0,5);
+  const down = list.filter(x => x.net < 0).sort((a,b) => a.net - b.net || a.rate - b.rate).slice(0,5);
+  const none = msg => `<div class="empty" style="padding:10px 0">${msg}</div>`;
+  $('myUp').innerHTML = up.length ? up.map(row).join('') : none(list.length ? '이긴 판이 더 많은 사람이 아직 없어요.' : `이 기간에 ${MIN_TOGETHER}판 이상 같이 한 사람이 아직 없어요.`);
+  $('myDown').innerHTML = down.length ? down.map(row).join('') : none(list.length ? '진 판이 더 많은 사람이 없어요.' : '');
+}
 
 window.onSavedUpdate = list => renderSaved(list);
 window.onUpdateReady = info => {

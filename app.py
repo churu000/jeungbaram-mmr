@@ -463,6 +463,212 @@ class SiteLookup:
         return out
 
 
+# ---------------------------------------------------------------- MY MMR (내 MMR 기록 + 내 게임 기록)
+SNAPSHOT_HOURS = 3          # 앱이 켜져 있으면 이 간격으로 내 MMR 기록
+GAME_MODES = ("KIWI",)      # 증바람(아수라장)만 기록
+MAX_HISTORY = 3000
+MAX_GAMES = 1500
+
+
+def _rank_parts(rank):
+    n = re.findall(r"\d+", str(rank or "").replace(",", ""))
+    return (int(n[0]), int(n[1])) if len(n) >= 2 else (None, None)
+
+
+class MyMmr:
+    """MMR 숫자는 칼바람 분석기, 게임 내용은 롤 클라이언트(내 전적 기록)에서 가져옴"""
+
+    def __init__(self, api, store, site, lcu):
+        self.api, self.store, self.site, self.lcu = api, store, site, lcu
+        d = store.data
+        d.setdefault("my_id", "")
+        d.setdefault("mmr_history", [])
+        d.setdefault("games", [])
+        self._lock = threading.Lock()
+        self._items, self._augs = None, None
+        self._me_puuid = None
+        self._diag_done = False
+
+    # ---- 내 아이디
+    def detect_id(self):
+        try:
+            me = self.lcu.get("/lol-summoner/v1/current-summoner")
+            self._me_puuid = me.get("puuid") or self._me_puuid
+            if me.get("gameName") and me.get("tagLine"):
+                return f'{me["gameName"]}#{me["tagLine"]}'
+        except Exception:
+            pass
+        return ""
+
+    def set_id(self, text):
+        names = parse_names(text)
+        if not names:
+            return {"error": "닉네임#태그 형식으로 적어주세요. (예: 홍길동#KR1)"}
+        if norm(names[0]) != norm(self.store.data.get("my_id", "")):
+            self.store.data["my_id"] = names[0]
+            self.store.data["mmr_history"] = []   # 다른 아이디로 바꾸면 기록을 새로 시작
+            self.store.data["games"] = []
+            self.store.save()
+        threading.Thread(target=self.refresh, daemon=True).start()
+        return self.data()
+
+    # ---- 내 MMR 기록 (칼바람 분석기)
+    def snapshot(self, why):
+        my = self.store.data.get("my_id")
+        if not my:
+            return None
+        try:
+            r = self.site.lookup([my])[0]
+        except Exception as e:
+            log(f"내 MMR 기록 실패: {e}")
+            return None
+        if not r.get("found"):
+            return None
+        rk, total = _rank_parts(r.get("rank"))
+        point = {"t": datetime.now().isoformat(timespec="seconds"), "mmr": r.get("mmr"),
+                 "rank": rk, "total": total, "rank_text": r.get("rank", ""), "tier": r.get("tier", ""), "why": why}
+        with self._lock:
+            h = self.store.data["mmr_history"]
+            # 10분 안에 또 기록하면 마지막 것을 갱신
+            if h and (datetime.fromisoformat(point["t"]) - datetime.fromisoformat(h[-1]["t"])).total_seconds() < 600:
+                h[-1] = point
+            else:
+                h.append(point)
+            del h[:-MAX_HISTORY]
+            self.store.save()
+        return point
+
+    # ---- 내 게임 기록 (롤 클라이언트)
+    def _load_assets(self):
+        if self._items is None:
+            self._items = {}
+            try:
+                for it in self.lcu.get("/lol-game-data/assets/v1/items.json"):
+                    self._items[it["id"]] = it.get("name", "")
+            except Exception as e:
+                log(f"아이템 이름 불러오기 실패: {e}")
+        if self._augs is None:
+            self._augs = {}
+            for path in ("/lol-game-data/assets/v1/kiwi-augments.json", "/lol-game-data/assets/v1/cherry-augments.json"):
+                try:
+                    for a in self.lcu.get(path):
+                        name = a.get("nameTRA") or a.get("name") or ""
+                        if a.get("id") is not None and name and a["id"] not in self._augs:
+                            self._augs[a["id"]] = name
+                    self.lcu.diag(f"증강 이름 목록 불러옴: {path}")
+                except Exception as e:
+                    self.lcu.diag(f"증강 이름 목록 없음: {path} ({e})")
+
+    def _parse_game(self, d):
+        idents = {pi.get("participantId"): (pi.get("player") or {}) for pi in d.get("participantIdentities", [])}
+        my = norm(self.store.data.get("my_id", ""))
+        me = None
+        for p in d.get("participants", []):
+            pl = idents.get(p.get("participantId"), {})
+            full = f'{pl.get("gameName", "")}#{pl.get("tagLine", "")}'
+            if (self._me_puuid and pl.get("puuid") == self._me_puuid) or (my and norm(full) == my):
+                me = p
+                break
+        if not me:
+            return None
+        st = me.get("stats", {}) or {}
+        if not self._diag_done:
+            self._diag_done = True
+            keys = sorted(k for k in list(st.keys()) + list(me.keys()) if "ug" in k.lower())
+            self.lcu.diag(f"전적 기록의 증강 관련 항목: {keys}")
+        aug_ids = [st.get(f"playerAugment{i}") or me.get(f"playerAugment{i}") for i in range(1, 7)]
+        people = []
+        for p in d.get("participants", []):
+            if p is me:
+                continue
+            pl = idents.get(p.get("participantId"), {})
+            name = f'{pl["gameName"]}#{pl["tagLine"]}' if pl.get("gameName") and pl.get("tagLine") else ""
+            people.append({"name": name, "champ": self.lcu.champ_name(p.get("championId")),
+                           "ally": p.get("teamId") == me.get("teamId")})
+        created = d.get("gameCreation") or 0
+        return {
+            "id": d.get("gameId"),
+            "t": datetime.fromtimestamp(created / 1000).isoformat(timespec="seconds") if created else "",
+            "dur": d.get("gameDuration", 0),
+            "mode": d.get("gameMode", ""),
+            "win": bool(st.get("win")),
+            "champ": self.lcu.champ_name(me.get("championId")),
+            "kda": f'{st.get("kills", 0)}/{st.get("deaths", 0)}/{st.get("assists", 0)}',
+            "items": [self._items.get(i, f"아이템 {i}") for i in (st.get(f"item{n}") for n in range(7)) if i],
+            "augs": [self._augs.get(a, f"증강 {a}") for a in aug_ids if a],
+            "allies": [x for x in people if x["ally"]],
+            "enemies": [x for x in people if not x["ally"]],
+        }
+
+    def sync_games(self):
+        if not self.store.data.get("my_id"):
+            return 0
+        try:
+            self.detect_id()
+            self._load_assets()
+            lst = self.lcu.get("/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=40")
+        except Exception as e:
+            if not isinstance(e, ConnectionError):
+                log(f"전적 기록 불러오기 실패: {e}")
+            return 0
+        games = (lst.get("games") or {}).get("games") or []
+        with self._lock:
+            known = {g["id"] for g in self.store.data["games"]}
+        added = 0
+        for g in games:
+            gid = g.get("gameId")
+            if gid in known or g.get("gameMode") not in GAME_MODES:
+                continue
+            try:
+                rec = self._parse_game(self.lcu.get(f"/lol-match-history/v1/games/{gid}"))
+            except Exception as e:
+                log(f"게임 {gid} 불러오기 실패: {e}")
+                continue
+            if rec:
+                with self._lock:
+                    self.store.data["games"].append(rec)
+                added += 1
+        if added:
+            with self._lock:
+                gs = self.store.data["games"]
+                gs.sort(key=lambda x: x.get("t", ""))
+                del gs[:-MAX_GAMES]
+                self.store.save()
+        return added
+
+    # ---- 화면으로 보낼 데이터
+    def data(self):
+        d = self.store.data
+        h = d.get("mmr_history", [])
+        return {"my_id": d.get("my_id", ""), "history": h, "games": d.get("games", []),
+                "current": h[-1] if h else None}
+
+    def refresh(self, why="새로고침"):
+        if not self.store.data.get("my_id"):
+            found = self.detect_id()
+            if found:
+                self.store.data["my_id"] = found
+                self.store.save()
+        self.sync_games()
+        self.snapshot(why)
+        self.api._push("onMyUpdate", self.data())
+        return self.data()
+
+    def after_game(self):
+        """게임이 끝나고 1분 뒤: 전적 정리 시간 기다렸다가 기록"""
+        time.sleep(60)
+        self.refresh("게임 후")
+
+    def loop(self):
+        time.sleep(15)
+        while True:
+            try:
+                self.refresh("자동")
+            except Exception as e:
+                log(f"MY MMR 자동 기록 실패: {e}")
+            time.sleep(SNAPSHOT_HOURS * 3600)
+
+
 # ---------------------------------------------------------------- 화면(JS)에서 부르는 기능들
 class Api:
     def __init__(self, store, site):
@@ -471,6 +677,7 @@ class Api:
         self._main = None
         self._game = None  # 현재 게임 정보 (화면 새로고침 대비)
         self._cache = {}   # 최근 조회한 MMR
+        self._my = None
         self._updater = None
         self._refreshed = False
         self._lcu = Lcu()
@@ -524,6 +731,15 @@ class Api:
             threading.Thread(target=self._lookup_game, args=(self._game, True), daemon=True).start()
         result = self._updater.run_once() if self._updater else "latest"
         return {"update": result, "version": APP_VERSION, "saved": self._store.saved_sorted()}
+
+    def my_get(self):
+        return self._my.data()
+
+    def my_set_id(self, text):
+        return self._my.set_id(text)
+
+    def my_refresh(self):
+        return self._my.refresh("새로고침")
 
     def update_now(self):
         return bool(self._updater and self._updater.apply_now())
@@ -632,8 +848,11 @@ class Api:
                         p["champ"] = by.get(norm(p["name"]), p["champ"])
                     self._push("onGameResult", self._game)
             elif active:
+                was_ingame = bool(last_key) and last_key[0] == "ingame"
                 active, last_key = False, None
                 self._push("onGameEnd", self._game)
+                if was_ingame and self._my:
+                    threading.Thread(target=self._my.after_game, daemon=True).start()
             time.sleep(POLL_SECONDS)
 
 
@@ -941,6 +1160,7 @@ def main():
     api = Api(store, site)
     updater = Updater(api)
     api._updater = updater
+    api._my = MyMmr(api, store, site, api._lcu)
 
     win = store.data.get("window") or {}
     # 저장된 위치가 지금 화면 밖이면(모니터 분리 등) 기본 위치로
@@ -982,6 +1202,7 @@ def main():
         threading.Thread(target=apply_window_icon, daemon=True).start()
         threading.Thread(target=api.game_loop, daemon=True).start()
         threading.Thread(target=updater.loop, daemon=True).start()
+        threading.Thread(target=api._my.loop, daemon=True).start()
 
     webview.start(background)
 
