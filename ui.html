@@ -141,8 +141,8 @@ function pctText(p){ return p < 1 ? p.toFixed(2) : p < 10 ? p.toFixed(1) : Math.
 function scoreHtml(found, mmr, rank, siteTier){
   if(!found && (mmr === null || mmr === undefined)) return '<span class="muted">기록 없음</span>';
   const t = tierOf(rank, siteTier);
-  const sub = t ? (t.pct != null ? `${t.name} · 상위 ${pctText(t.pct)}%` : `${t.name} · ${rank || ''}`) : (rank || '');
-  return `<span class="val">${t ? tierIcon(t) : ''}${fmt(mmr)}</span>${sub ? `<small title="${esc(rank)}">${esc(sub)}</small>` : ''}`;
+  const sub = rank || '';   // 등수만 표시 (티어는 아이콘으로)
+  return `<span class="val">${t ? tierIcon(t) : ''}${fmt(mmr)}</span>${sub ? `<small title="${t ? esc(t.name) : ''}">${esc(sub)}</small>` : ''}`;
 }
 
 /* ---------- 탭 ---------- */
