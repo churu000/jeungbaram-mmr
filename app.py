@@ -272,7 +272,8 @@ class Lcu:
         found = self._from_lockfile()
         if not found and time.time() - self._last_search > 30:  # 클라이언트 탐색은 30초에 한 번만
             self._last_search = time.time()
-            found = self._from_process()
+            if lol_running():          # 롤이 꺼져 있으면 굳이 찾지 않음
+                found = self._from_process()
         self.diag(f"클라이언트 접속 정보: {'찾음' if found else '못 찾음'}")
         if found:
             import base64
@@ -678,6 +679,7 @@ class Api:
         self._game = None  # 현재 게임 정보 (화면 새로고침 대비)
         self._cache = {}   # 최근 조회한 MMR
         self._my = None
+        self._watcher = None
         self._updater = None
         self._refreshed = False
         self._lcu = Lcu()
@@ -740,6 +742,27 @@ class Api:
 
     def my_refresh(self):
         return self._my.refresh("새로고침")
+
+    def get_settings(self):
+        return {"watch_mode": bool(self._store.data.get("watch_mode")), "can_watch": FROZEN}
+
+    def set_watch(self, on):
+        if not FROZEN:
+            return {"error": "exe 버전에서만 쓸 수 있어요"}
+        try:
+            set_autostart(bool(on))
+        except Exception as e:
+            log(f"자동 실행 설정 실패: {e}")
+            return {"error": "윈도우 자동 실행 등록에 실패했어요"}
+        self._store.data["watch_mode"] = bool(on)
+        self._store.save()
+        return self.get_settings()
+
+    def quit_app(self):
+        if self._watcher:
+            self._watcher.quitting = True
+        threading.Thread(target=self._main.destroy, daemon=True).start()
+        return True
 
     def update_now(self):
         return bool(self._updater and self._updater.apply_now())
@@ -926,6 +949,16 @@ def point_on_screen(x, y):
         return True
 
 
+def _find_main_window():
+    if os.name != "nt":
+        return False
+    try:
+        u, ctypes = _user32()
+        return bool(u.FindWindowW(None, WINDOW_TITLE))
+    except Exception:
+        return False
+
+
 def bring_existing_to_front():
     """이미 켜져 있으면 그 창을 화면 안으로 꺼내서 앞으로. 성공하면 True"""
     if os.name != "nt":
@@ -998,7 +1031,8 @@ def run_update_mode():
     i = sys.argv.index("--apply-update")
     target = sys.argv[i + 1]
     pids = [int(x) for x in sys.argv[i + 2].split(",") if x.strip()]
-    restart = len(sys.argv) > i + 3 and sys.argv[i + 3] == "restart"
+    mode = sys.argv[i + 3] if len(sys.argv) > i + 3 else "norestart"
+    restart = mode in ("restart", "restart-watch")
     deadline = time.time() + 60
     while time.time() < deadline and any(_pid_alive(p) for p in pids):
         time.sleep(0.3)
@@ -1014,7 +1048,8 @@ def run_update_mode():
     log("업데이트 교체 성공" if ok else f"업데이트 교체 실패: {err}")
     if restart:
         try:
-            subprocess.Popen([target], cwd=os.path.dirname(target), env=_clean_env(), close_fds=True,
+            subprocess.Popen([target] + (["--watch"] if mode == "restart-watch" else []),
+                             cwd=os.path.dirname(target), env=_clean_env(), close_fds=True,
                              creationflags=0x00000008 | 0x00000200)
         except Exception as e:
             log(f"다시 켜기 실패: {e}")
@@ -1105,6 +1140,10 @@ class Updater:
                     if FROZEN:
                         self.ready = self.download(url)
                     self.latest = tag
+                w = getattr(self.api, "_watcher", None)
+                if FROZEN and self.ready and w and w.is_hidden():
+                    log(f"숨은 상태라 새 버전 {tag} 조용히 적용")
+                    self.apply_now(watch=True)
                 self.api._push("onUpdateReady", {"version": tag, "auto": FROZEN, "page": page})
                 return "new:" + tag
             except Exception as e:
@@ -1117,7 +1156,7 @@ class Updater:
             self.run_once()
             time.sleep(UPDATE_CHECK_HOURS * 3600)
 
-    def _swap(self, restart):
+    def _swap(self, restart, watch=False):
         """새로 받은 exe를 '교체 모드'로 실행 -> 이 앱이 꺼지길 기다렸다가 자기 자신을 기존 exe 자리에 복사"""
         if not (FROZEN and self.ready and os.path.exists(self.ready)):
             return False
@@ -1129,14 +1168,14 @@ class Updater:
         except Exception:
             pass
         args = [self.ready, "--apply-update", sys.executable, ",".join(map(str, pids)),
-                "restart" if restart else "norestart"]
+                ("restart-watch" if watch else "restart") if restart else "norestart"]
         subprocess.Popen(args, env=_clean_env(), close_fds=True,
                          creationflags=0x00000008 | 0x00000200)  # 앱과 분리해서 실행
         log(f"업데이트 교체 시작 (재시작={restart})")
         return True
 
-    def apply_now(self):
-        if self._swap(restart=True):
+    def apply_now(self, watch=False):
+        if self._swap(restart=True, watch=watch):
             os._exit(0)
         return False
 
@@ -1147,11 +1186,85 @@ class Updater:
             log(f"업데이트 적용 실패: {e}")
 
 
+# ---------------------------------------------------------------- 롤 감시 모드
+START_HIDDEN = "--watch" in sys.argv
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "JeungbaramMMR"
+
+
+def set_autostart(on):
+    """윈도우 시작 시 숨은 상태(--watch)로 실행되게 등록/해제 (관리자 권한 필요 없음)"""
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, f'"{sys.executable}" --watch')
+        else:
+            try:
+                winreg.DeleteValue(k, RUN_NAME)
+            except FileNotFoundError:
+                pass
+
+
+def lol_running():
+    import subprocess
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq LeagueClientUx.exe", "/NH"],
+                             capture_output=True, timeout=5, creationflags=0x08000000).stdout
+        return b"LeagueClientUx.exe" in out
+    except Exception:
+        return False
+
+
+class Watcher:
+    """롤 클라이언트가 켜지면 창을 띄우고, 꺼지면 숨김 (감시 모드일 때만)"""
+
+    def __init__(self, store, win):
+        self.store, self.win = store, win
+        self.hidden = START_HIDDEN
+        self.quitting = False
+
+    def enabled(self):
+        return bool(self.store.data.get("watch_mode")) and FROZEN
+
+    def is_hidden(self):
+        return self.enabled() and self.hidden
+
+    def show(self):
+        try:
+            self.win.show()
+            self.win.restore()
+        except Exception as e:
+            log(f"창 보이기 실패: {e}")
+        self.hidden = False
+
+    def hide(self):
+        try:
+            self.win.hide()
+        except Exception as e:
+            log(f"창 숨기기 실패: {e}")
+        self.hidden = True
+
+    def loop(self):
+        was = None
+        while True:
+            if self.enabled():
+                now = lol_running()
+                if now and was is not True and self.hidden:
+                    self.show()          # 롤이 켜짐 -> 창 띄우기
+                elif not now and was is True and not self.hidden:
+                    self.hide()          # 롤이 꺼짐 -> 숨기기
+                was = now
+            time.sleep(5)
+
+
 # ---------------------------------------------------------------- 실행
 def main():
     if run_update_mode():
         return
-    if bring_existing_to_front():
+    if START_HIDDEN:
+        if _find_main_window():   # 이미 켜져 있으면 감시용으로 또 켜지 않음
+            return
+    elif bring_existing_to_front():
         return
     cleanup_old_update()
     set_app_id()
@@ -1179,17 +1292,29 @@ def main():
         resizable=True,
         on_top=store.data.get("on_top", False),
         background_color="#14161c",
+        hidden=START_HIDDEN,
     )
     site.window = webview.create_window("site", SITE_URL, hidden=True)
     api._main = main_win
+    watcher = Watcher(store, main_win)
+    api._watcher = watcher
+    if watcher.enabled():
+        try:
+            set_autostart(True)   # exe를 옮겼을 수도 있어서 실행할 때마다 경로 갱신
+        except Exception as e:
+            log(f"자동 실행 등록 실패: {e}")
 
     def on_closing():
         try:
-            store.data["window"] = {"x": main_win.x, "y": main_win.y,
-                                    "w": main_win.width, "h": main_win.height}
-            store.save()
+            if not watcher.hidden:
+                store.data["window"] = {"x": main_win.x, "y": main_win.y,
+                                        "w": main_win.width, "h": main_win.height}
+                store.save()
         except Exception as e:
             log(f"창 위치 저장 실패: {e}")
+        if watcher.enabled() and not watcher.quitting:
+            watcher.hide()      # 감시 모드에서는 X를 눌러도 숨기기만
+            return False
 
     def on_closed():
         updater.apply_on_exit()   # 받아둔 새 버전이 있으면 종료하면서 교체
@@ -1203,6 +1328,7 @@ def main():
         threading.Thread(target=api.game_loop, daemon=True).start()
         threading.Thread(target=updater.loop, daemon=True).start()
         threading.Thread(target=api._my.loop, daemon=True).start()
+        threading.Thread(target=watcher.loop, daemon=True).start()
 
     webview.start(background)
 

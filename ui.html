@@ -59,6 +59,8 @@
   body{padding-bottom:30px}
   footer{position:fixed;left:0;right:0;bottom:0;padding:6px 12px;text-align:right;font-size:11px;color:var(--sub);background:var(--bg);border-top:1px solid var(--line)}
   footer b{color:var(--gold);font-weight:normal}
+  .setbox{margin:8px 12px 0;padding:10px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line)}
+  .setrow{display:flex;align-items:center;gap:6px;cursor:pointer}
   .updbar{display:flex;align-items:center;gap:8px;margin:8px 12px 0;padding:8px 10px;border-radius:8px;background:#2a2410;border:1px solid var(--gold);color:var(--text);font-size:12px}
   .updbar .grow{flex:1}
   /* ---------- MY MMR ---------- */
@@ -113,6 +115,7 @@
   <img src="icon.png" alt="" width="22" height="22" style="border-radius:5px">
   <h1>증바람 MMR</h1>
   <button class="btn" id="refreshAll" title="업데이트 확인 + MMR 다시 조회">⟳ 새로고침</button>
+  <button class="btn" id="setBtn" title="설정">⚙</button>
   <label class="pin"><input type="checkbox" id="onTop"> 항상 위</label>
 </header>
 <nav>
@@ -121,6 +124,11 @@
   <button id="tabMy">MY MMR</button>
 </nav>
 
+<div id="setBox" class="setbox hidden">
+  <label class="setrow"><input type="checkbox" id="watchMode"> <b>롤이 켜지면 자동으로 열기</b></label>
+  <div class="muted" style="font-size:12px;margin:2px 0 8px 22px">컴퓨터를 켜면 숨은 상태로 기다리다가 롤 클라이언트가 켜지면 창이 떠요. 롤을 끄면 다시 숨어요. 이 모드에서는 X를 눌러도 숨기만 해요.</div>
+  <div style="display:flex;justify-content:flex-end"><button class="btn" id="quitBtn">앱 완전히 종료</button></div>
+</div>
 <div id="updBar" class="updbar hidden"><span class="grow" id="updText"></span><button class="btn primary" id="updBtn">지금 업데이트</button></div>
 
 <main id="viewGame">
@@ -343,6 +351,20 @@ $('searchBtn').onclick = doSearch;
 $('q').addEventListener('keydown', e => { if(e.key === 'Enter' && e.ctrlKey) doSearch(); });
 
 $('onTop').onchange = e => api.set_on_top(e.target.checked);
+$('setBtn').onclick = async () => {
+  const box = $('setBox'), opening = box.classList.contains('hidden');
+  if(opening){
+    const st = await api.get_settings();
+    $('watchMode').checked = st.watch_mode; $('watchMode').disabled = !st.can_watch;
+  }
+  box.classList.toggle('hidden');
+};
+$('watchMode').onchange = async e => {
+  const r = await api.set_watch(e.target.checked);
+  if(r.error){ e.target.checked = !e.target.checked; toast(r.error); return; }
+  toast(r.watch_mode ? '이제 롤이 켜지면 자동으로 열려요' : '자동으로 열기를 껐어요');
+};
+$('quitBtn').onclick = () => api.quit_app();
 
 /* ---------- MY MMR ---------- */
 const MY = {data:null, from:null, to:null, day:null, days:7};
