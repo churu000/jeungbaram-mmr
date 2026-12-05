@@ -136,7 +136,7 @@ const TIER_FILES = {'챌린저':'challenger','그랜드마스터':'grandmaster',
 function tierIcon(t){
   return `<img class="tier" src="tiers/${TIER_FILES[t.name]}.png" alt="${t.name}" title="${t.name}">`;
 }
-function pctText(p){ return p < 0.01 ? '0.01' : p < 1 ? p.toFixed(2) : p < 10 ? p.toFixed(1) : Math.round(p); }
+function pctText(p){ return p < 1 ? p.toFixed(2) : p < 10 ? p.toFixed(1) : Math.round(p); }
 /* 점수 칸: 티어 아이콘 + MMR + (티어 · 상위 %) */
 function scoreHtml(found, mmr, rank, siteTier){
   if(!found && (mmr === null || mmr === undefined)) return '<span class="muted">기록 없음</span>';
