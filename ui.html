@@ -118,6 +118,15 @@
   .ictip .ds{color:#c3c7d2;white-space:pre-line}
   .mate .chs{display:flex;gap:3px;margin-top:3px}
   .mate .chs .ic.cs{width:22px;height:22px}
+  .imp{font-size:11px;font-weight:bold;padding:1px 5px;border-radius:4px;background:#2a2e39;color:var(--text)}
+  .imp.hi{background:rgba(76,141,255,.2);color:#8fb6ff}.imp.lo{background:rgba(255,90,106,.18);color:#ff9aa5}
+  .impd{font-size:12px;color:var(--sub);margin-bottom:6px;line-height:1.5}
+  .impd b{color:var(--text)}
+  .teams .p .r{margin-left:auto;display:inline-flex;align-items:center;gap:3px;color:var(--text);font-weight:bold;flex:none}
+  .teams .p .r .tier{height:12px}
+  .teams .p.me{color:var(--gold);font-weight:bold}
+  .teams .h .avg{color:var(--sub);font-weight:normal}
+  .mmrnote{color:var(--sub);font-size:11px;margin-top:6px}
   .gsum{display:flex;align-items:center;gap:8px;cursor:pointer}
   .gsum .mid{flex:1;min-width:0}
   .gsum .icons{display:flex;flex-wrap:wrap;gap:3px;margin-top:3px;align-items:center}
@@ -639,32 +648,72 @@ async function fillIcons(root){
     root.querySelectorAll('img.ic[data-k]').forEach(im => { const v = ICON[im.dataset.k]; if(v && !im.src) im.src = v; });
   }
 }
-function personHtml(p){
-  return `<div class="p" title="${esc(p.name || '이름 비공개')}">${p.champ_id ? ic('c:'+p.champ_id, p.champ, 'cs') : ''}
-    ${p.name ? esc(p.name) : '<span>이름 비공개</span>'}</div>`;
+const nk = n => String(n || '').replace(/\s+/g,'').toLowerCase();
+function mmrOf(g, name){ return name ? (g.mmrs || {})[nk(name)] : null; }
+function avgOf(g, list){
+  const v = list.map(p => mmrOf(g, p.name)).filter(x => x && x.found && x.mmr != null).map(x => x.mmr);
+  return v.length ? Math.round(v.reduce((a,b) => a+b, 0) / v.length) : null;
+}
+function personHtml(p, g, me){
+  const m = mmrOf(g, p.name);
+  const r = m && m.found && m.mmr != null
+    ? `<span class="r">${tierOf('', m.tier) ? tierIcon(tierOf('', m.tier)) : ''}${fmt(m.mmr)}</span>`
+    : (p.name && g.mmrs ? '<span class="r"><span class="muted">-</span></span>' : '');
+  return `<div class="p ${me?'me':''}" title="${esc(p.name || '이름 비공개')}">${p.champ_id ? ic('c:'+p.champ_id, p.champ, 'cs') : ''}
+    <span style="overflow:hidden;text-overflow:ellipsis">${p.name ? esc(p.name) : '<span>이름 비공개</span>'}</span>${r}</div>`;
 }
 const OPEN = new Set();   // 펼쳐 둔 게임
+function impClass(v){ return v == null ? '' : v >= 25 ? 'hi' : v < 15 ? 'lo' : ''; }
+const pct = v => v == null ? '-' : `${Math.round(v)}%`;
 function gameHtml(g){
   const augs = (g.augs || []).map(a => ic('a:'+a.id, a.name, 'a ' + (a.rarity || ''), a.desc || '', a.rarity)).join('');
   const items = (g.items || []).map(it => ic('i:'+it.id, it.name, 'i', it.desc || '')).join('');
+  const im = g.impact || {};
+  const meP = {name: MY.data.my_id, champ: g.champ, champ_id: g.champ_id};
+  const allies = [meP].concat(g.allies || []), enemies = g.enemies || [];
+  const aAvg = avgOf(g, allies), eAvg = avgOf(g, enemies);
+  const note = g.mmr_at === 'game' ? '게임할 때 조회한 MMR이에요'
+             : g.mmr_at === 'now' ? `예전 게임이라 ${esc(g.mmr_when || '')}에 조회한 MMR이에요`
+             : g.mmr_at === 'none' ? 'MMR을 불러오지 못했어요'
+             : (OPEN.has(g.id) ? '<span class="spin"></span> MMR 불러오는 중…' : '');
   return `<div class="game ${g.win?'win':'lose'} ${OPEN.has(g.id)?'open':''}" data-id="${g.id}">
     <div class="gsum">
       <span class="badge ${g.win?'win':'lose'}">${g.win?'승리':'패배'}</span>
       ${g.champ_id ? ic('c:'+g.champ_id, g.champ, 'c') : ''}
       <div class="mid">
         <div><span class="champ2">${esc(g.champ)}</span> <span class="muted">${esc(g.kda)}</span>
+          ${im.score != null ? `<span class="imp ${impClass(im.score)}" title="영향력: 우리 팀 안에서 내 몫 (5명이 같으면 20%)">영향력 ${pct(im.score)}</span>` : ''}
           <span class="muted" style="float:right">${esc((g.t||'').slice(11,16))} · ${Math.round((g.dur||0)/60)}분</span></div>
         <div class="icons">${augs}${augs && items ? '<span class="sep"></span>' : ''}${items}</div>
       </div>
       <span class="chev">▼</span>
     </div>
     <div class="gdet">
+      ${im.score != null ? `<div class="impd">영향력 <b>${pct(im.score)}</b> <span>(팀 평균 20%)</span> · 딜량 ${pct(im.dmg)} · 받은 피해 ${pct(im.taken)} · 킬+어시 ${pct(im.ka)} · 킬 관여율 ${pct(im.kp)}</div>` : ''}
       <div class="teams">
-        <div class="ally"><div class="h">우리 팀</div>${(g.allies||[]).map(personHtml).join('')}</div>
-        <div class="enemy"><div class="h">상대 팀</div>${(g.enemies||[]).map(personHtml).join('')}</div>
+        <div class="ally"><div class="h">우리 팀 ${aAvg != null ? `<span class="avg">· 평균 ${fmt(aAvg)}</span>` : ''}</div>${allies.map((p, i) => personHtml(p, g, i === 0)).join('')}</div>
+        <div class="enemy"><div class="h">상대 팀 ${eAvg != null ? `<span class="avg">· 평균 ${fmt(eAvg)}</span>` : ''}</div>${enemies.map(p => personHtml(p, g)).join('')}</div>
       </div>
+      ${note ? `<div class="mmrnote">${note}</div>` : ''}
     </div>
   </div>`;
+}
+/* 펼친 게임에 MMR이 없으면 칼바람 분석기에서 조회 */
+const LOADING = new Set();
+async function loadGameMmrs(id, el){
+  const g = (MY.data.games || []).find(x => x.id === id);
+  if(!g || g.mmr_at || LOADING.has(id)) return;
+  LOADING.add(id);
+  try{
+    const v = await api.my_game_mmrs(id);
+    if(v){ Object.assign(g, v); if(!g.mmr_at) g.mmr_at = 'none'; const nw = document.createElement('div'); nw.innerHTML = gameHtml(g); el.replaceWith(nw.firstElementChild); bindGames(); fillIcons($('myDay')); }
+  } finally { LOADING.delete(id); }
+}
+function bindGames(){
+  $('myDay').querySelectorAll('.game').forEach(el => el.querySelector('.gsum').onclick = () => {
+    const id = +el.dataset.id; el.classList.toggle('open');
+    if(el.classList.contains('open')){ OPEN.add(id); loadGameMmrs(id, el); } else OPEN.delete(id);
+  });
 }
 function renderDay(x){
   if(!x){ $('myDay').innerHTML = ''; return; }
@@ -677,10 +726,8 @@ function renderDay(x){
   h += x.games.length ? [...x.games].reverse().map(gameHtml).join('')
                       : '<div class="empty" style="padding:12px 0">이날 기록된 증바람 게임이 없어요.</div>';
   const box = $('myDay'); box.innerHTML = h;
-  box.querySelectorAll('.game').forEach(el => el.querySelector('.gsum').onclick = () => {
-    const id = +el.dataset.id; el.classList.toggle('open');
-    el.classList.contains('open') ? OPEN.add(id) : OPEN.delete(id);
-  });
+  bindGames();
+  box.querySelectorAll('.game.open').forEach(el => loadGameMmrs(+el.dataset.id, el));
   const t = $('allToggle');
   if(t) t.onclick = () => { x.games.forEach(g => allOpen ? OPEN.delete(g.id) : OPEN.add(g.id)); renderDay(x); };
   fillIcons(box);

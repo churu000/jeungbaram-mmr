@@ -503,6 +503,7 @@ class Assets:
         self.lcu = lcu
         self.meta = {}           # kind -> {id: {"name":..., "icon":..., "rarity":...}}
         self._tried = {}
+        self._desc_ok, self._desc_tried = False, 0
         self._lock = threading.Lock()
         os.makedirs(os.path.join(ASSET_DIR, "icons"), exist_ok=True)
 
@@ -534,6 +535,22 @@ class Assets:
         return out
 
     def ensure(self, kind):
+        meta = self._ensure(kind)
+        # 증강 설명이 비어 있으면 롤이 켜져 있을 때 5분마다 한 번 보충 시도
+        if kind == "augs" and meta and not self._desc_ok and time.time() - self._desc_tried > 300:
+            self._desc_tried = time.time()
+            if any(v.get("desc") for v in meta.values()):
+                self._desc_ok = True
+            elif self._fill_aug_desc(meta):
+                self._desc_ok = True
+                try:
+                    with open(os.path.join(ASSET_DIR, "augs.v2.json"), "w", encoding="utf-8") as f:
+                        json.dump(meta, f, ensure_ascii=False)
+                except Exception:
+                    pass
+        return meta
+
+    def _ensure(self, kind):
         """목록이 없으면 불러옴 (실패하면 1분 뒤 다시 시도). PC에 저장된 목록은 하루 동안 그대로 사용"""
         if self.meta.get(kind):
             return self.meta[kind]
@@ -567,6 +584,27 @@ class Assets:
                     except Exception:
                         pass
             return self.meta.get(kind, {})
+
+    def _fill_aug_desc(self, parsed):
+        """증강 설명이 비어 있으면 롤 클라이언트의 증바람 전용 목록에서 찾아봄"""
+        for path in ("/lol-game-data/assets/v1/kiwi-augments.json", "/lol-game-data/assets/v1/kiwi/augments.json"):
+            try:
+                rows = self.lcu.get(path)
+            except Exception as e:
+                self.lcu.diag(f"증강 설명 목록 없음: {path} ({e})")
+                continue
+            n = 0
+            for x in rows or []:
+                i = x.get("id")
+                desc = _clean_desc(x.get("tooltip") or x.get("descriptionTRA") or x.get("summaryDescription")
+                                   or x.get("desc") or x.get("description") or "")
+                if i in parsed and desc:
+                    parsed[i]["desc"] = desc
+                    n += 1
+            self.lcu.diag(f"증강 설명 목록 {path}: {n}개 채움, 항목={sorted((rows or [{}])[0].keys())[:15]}")
+            if n:
+                return True
+        return False
 
     def name(self, kind, i, default=""):
         return (self.ensure(kind).get(i) or {}).get("name") or default
@@ -710,8 +748,31 @@ class MyMmr:
             name = f'{pl["gameName"]}#{pl["tagLine"]}' if pl.get("gameName") and pl.get("tagLine") else ""
             people.append({"name": name, "champ": self.lcu.champ_name(p.get("championId")), "champ_id": p.get("championId"),
                            "ally": p.get("teamId") == me.get("teamId")})
+        # 영향력: 우리 팀 안에서 내 몫 (딜량 / 받은 피해 / 킬+어시스트), 5명이 같으면 각 20%
+        team = [p for p in d.get("participants", []) if p.get("teamId") == me.get("teamId")]
+        sv = lambda p, k: (p.get("stats") or {}).get(k, 0) or 0
+        def share(f):
+            tot = sum(f(p) for p in team)
+            return round(f(me) / tot * 100, 1) if tot else None
+        dmg = share(lambda p: sv(p, "totalDamageDealtToChampions"))
+        taken = share(lambda p: sv(p, "totalDamageTaken"))
+        ka = share(lambda p: sv(p, "kills") + sv(p, "assists"))
+        team_kills = sum(sv(p, "kills") for p in team)
+        parts = [x for x in (dmg, taken, ka) if x is not None]
+        impact = {"dmg": dmg, "taken": taken, "ka": ka,
+                  "kp": min(100, round((sv(me, "kills") + sv(me, "assists")) / team_kills * 100)) if team_kills else None,
+                  "score": round(sum(parts) / len(parts), 1) if parts else None}
+        # 게임 중에 조회해 둔 MMR이 있으면 그대로 저장 (게임 당시 값)
+        mmrs = {}
+        for x in people + [{"name": self.store.data.get("my_id", "")}]:
+            c = self.api._cache.get(norm(x["name"])) if x.get("name") else None
+            if c:
+                mmrs[norm(x["name"])] = {"mmr": c.get("mmr"), "tier": c.get("tier", ""), "found": c.get("found", False)}
         created = d.get("gameCreation") or 0
         return {
+            "impact": impact,
+            "mmrs": mmrs,
+            "mmr_at": "game" if mmrs else "",
             "id": d.get("gameId"),
             "t": datetime.fromtimestamp(created / 1000).isoformat(timespec="seconds") if created else "",
             "dur": d.get("gameDuration", 0),
@@ -753,7 +814,27 @@ class MyMmr:
                 with self._lock:
                     self.store.data["games"].append(rec)
                 added += 1
-        if added:
+        # 예전에 저장된 게임은 상세를 다시 받아 영향력 채우기 (한 번에 최대 60판)
+        with self._lock:
+            old = [g for g in self.store.data["games"] if "impact" not in g][-60:]
+        filled = 0
+        for g in old:
+            try:
+                rec = self._parse_game(self.lcu.get(f"/lol-match-history/v1/games/{g['id']}"))
+            except Exception:
+                g["impact"] = {}   # 더 이상 받을 수 없는 게임
+                continue
+            if rec:
+                with self._lock:
+                    g["impact"] = rec["impact"]
+                    for k in ("champ_id", "item_ids", "aug_ids"):
+                        g.setdefault(k, rec[k])
+                    for side in ("allies", "enemies"):
+                        if len(g.get(side, [])) == len(rec[side]):
+                            for a, b in zip(g[side], rec[side]):
+                                a.setdefault("champ_id", b["champ_id"])
+                filled += 1
+        if added or filled or old:
             with self._lock:
                 gs = self.store.data["games"]
                 gs.sort(key=lambda x: x.get("t", ""))
@@ -776,7 +857,7 @@ class MyMmr:
                             "champ_id": p.get("champ_id") or A.champ_id(p.get("champ"))}
         augs_meta = A.ensure("augs")
         items_meta = A.ensure("items")
-        return {**{k: g.get(k) for k in ("id", "t", "dur", "mode", "win", "kda")},
+        return {**{k: g.get(k) for k in ("id", "t", "dur", "mode", "win", "kda", "impact", "mmrs", "mmr_at", "mmr_when")},
                 "champ": g.get("champ", ""), "champ_id": cid,
                 "items": [{"id": i, "name": A.name("items", i, f"아이템 {i}"),
                            "desc": (items_meta.get(i) or {}).get("desc", "")} for i in item_ids],
@@ -792,6 +873,30 @@ class MyMmr:
         return {"my_id": d.get("my_id", ""), "history": h,
                 "games": [self._view_game(g) for g in d.get("games", [])],
                 "current": h[-1] if h else None}
+
+    def game_mmrs(self, gid):
+        """게임 당시 MMR이 없는 예전 게임: 칼바람 분석기에서 지금 MMR을 조회해 저장"""
+        with self._lock:
+            g = next((x for x in self.store.data["games"] if x.get("id") == gid), None)
+        if not g:
+            return None
+        if g.get("mmrs") and len(g["mmrs"]) >= 2:
+            return self._view_game(g)
+        names = [p["name"] for p in g.get("allies", []) + g.get("enemies", []) if p.get("name")]
+        names.append(self.store.data.get("my_id", ""))
+        names = [n for n in names if n][:10]
+        try:
+            results = self.site.lookup(names)
+        except Exception as e:
+            log(f"게임 MMR 조회 실패: {e}")
+            return self._view_game(g)
+        with self._lock:
+            g["mmrs"] = {norm(r["name"]): {"mmr": r.get("mmr"), "tier": r.get("tier", ""), "found": r.get("found", False)}
+                         for r in results}
+            g["mmr_at"] = "now"
+            g["mmr_when"] = datetime.now().strftime("%m-%d %H:%M")
+            self.store.save()
+        return self._view_game(g)
 
     def refresh(self, why="새로고침"):
         if not self.store.data.get("my_id"):
@@ -900,6 +1005,9 @@ class Api:
             except Exception:
                 out[k] = ""
         return out
+
+    def my_game_mmrs(self, gid):
+        return self._my.game_mmrs(gid)
 
     def my_refresh(self):
         return self._my.refresh("새로고침")
