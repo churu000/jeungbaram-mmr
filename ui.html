@@ -146,6 +146,8 @@
   details.fold>summary::before{content:'▸';transition:transform .15s}
   details.fold[open]>summary::before{transform:rotate(90deg)}
   details.fold>summary b{color:var(--text);font-weight:normal}
+  details.dayfold>summary b{font-weight:bold;font-size:13px}
+  details.dayfold>summary{margin-bottom:4px}
 
   .spin{display:inline-block;width:12px;height:12px;border:2px solid var(--sub);border-top-color:var(--gold);border-radius:50%;animation:s .8s linear infinite;vertical-align:-2px}
   @keyframes s{to{transform:rotate(360deg)}}
@@ -722,21 +724,20 @@ function bindGames(){
     if(el.classList.contains('open')){ OPEN.add(id); loadGameMmrs(id, el); } else OPEN.delete(id);
   });
 }
+let DAY_OPEN = true;   // 전적 묶음 접기/펼치기 상태 (다른 날을 눌러도 유지)
 function renderDay(x){
   if(!x){ $('myDay').innerHTML = ''; return; }
   const dt = parseYmd(x.k), prev = prevMmr(x.k);
   const chg = x.p && prev != null ? x.p.mmr - prev : null;
-  const allOpen = x.games.length && x.games.every(g => OPEN.has(g.id));
-  let h = `<div class="dayhead"><b>${dt.getMonth()+1}월 ${dt.getDate()}일 (${WD[dt.getDay()]})</b>
-    <span class="muted">${x.games.length ? `${x.games.length}판 ${x.wins}승 ${x.games.length-x.wins}패` : '게임 없음'}${chg != null ? ` · MMR <span class="${chg>=0?'up':'down'}">${sgn(chg)}</span>` : ''}
-    ${x.games.length ? `<button class="btn" id="allToggle">${allOpen ? '모두 접기' : '모두 펼치기'}</button>` : ''}</span></div>`;
+  let h = `<details class="fold dayfold" ${DAY_OPEN ? 'open' : ''}><summary><b>${dt.getMonth()+1}월 ${dt.getDate()}일 (${WD[dt.getDay()]}) 전적</b>
+    <span>${x.games.length ? `${x.games.length}판 ${x.wins}승 ${x.games.length-x.wins}패` : '게임 없음'}${chg != null ? ` · MMR <span class="${chg>=0?'up':'down'}">${sgn(chg)}</span>` : ''}</span></summary>`;
   h += x.games.length ? [...x.games].reverse().map(gameHtml).join('')
                       : '<div class="empty" style="padding:12px 0">이날 기록된 증바람 게임이 없어요.</div>';
+  h += '</details>';
   const box = $('myDay'); box.innerHTML = h;
+  box.querySelector('details').ontoggle = e => { DAY_OPEN = e.target.open; };
   bindGames();
   box.querySelectorAll('.game.open').forEach(el => loadGameMmrs(+el.dataset.id, el));
-  const t = $('allToggle');
-  if(t) t.onclick = () => { x.games.forEach(g => allOpen ? OPEN.delete(g.id) : OPEN.add(g.id)); renderDay(x); };
   fillIcons(box);
 }
 
