@@ -73,9 +73,9 @@
   .mycur .val{justify-content:flex-start}
   .mycur .meta{color:var(--sub);font-size:12px}
   .ranges{display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-bottom:8px}
-  .ranges .btn{padding:4px 9px;font-size:12px}
+  .ranges .btn{padding:4px 7px;font-size:12px}
   .ranges .btn.on{border-color:var(--gold);color:var(--gold)}
-  .ranges input[type=date]{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:3px 4px;font:inherit;font-size:12px;color-scheme:dark}
+  .ranges input[type=date]{width:112px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:3px 2px;font:inherit;font-size:11px;color-scheme:dark}
   .chartbox{position:relative;background:var(--panel);border-radius:8px;padding:6px 4px 2px}
   .chartbox svg{display:block;width:100%;height:auto;touch-action:none}
   .tip{position:absolute;pointer-events:none;background:#0f1116;border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12px;white-space:nowrap;z-index:2}
@@ -192,6 +192,7 @@
   </div>
   <div id="myCur" class="mycur"></div>
   <div class="ranges">
+    <button class="btn" data-days="1">오늘</button>
     <button class="btn" data-days="7">7일</button>
     <button class="btn" data-days="30">30일</button>
     <button class="btn" data-days="0">전체</button>
@@ -201,7 +202,7 @@
     <svg id="myChart" viewBox="0 0 400 180" role="img" aria-label="날짜별 내 MMR 그래프"></svg>
     <div id="myTip" class="tip hidden"></div>
   </div>
-  <div class="chartnote">점을 누르면 그날 한 게임을 볼 수 있어요 · MMR: 칼바람 분석기 · 게임 내용: 롤 클라이언트 전적</div>
+  <div class="chartnote">오늘: 시간대별 MMR (바닥 점 = 게임, 파랑 승리 / 빨강 패배) · 7일 이상: 점을 누르면 그날 게임 · MMR: 칼바람 분석기 · 게임: 롤 클라이언트 전적</div>
   <div id="myDay"></div>
   <details class="fold" id="foldUp"><summary><b>같이 하면 MMR이 오르는 사람</b> <span id="upCnt"></span></summary><div id="myUp"></div></details>
   <details class="fold" id="foldDown"><summary><b>같이 하면 MMR이 떨어지는 사람</b> <span id="downCnt"></span></summary><div id="myDown"></div></details>
@@ -396,7 +397,7 @@ $('watchMode').onchange = async e => {
 $('quitBtn').onclick = () => api.quit_app();
 
 /* ---------- MY MMR ---------- */
-const MY = {data:null, from:null, to:null, day:null, days:7};
+const MY = {data:null, from:null, to:null, day:null, days:1};
 const LINE = '#c9922a', SURF = '#1c1f27';
 const pad2 = n => String(n).padStart(2,'0');
 const ymd = d => `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
@@ -406,10 +407,10 @@ const sgn = n => (n > 0 ? '+' : '') + fmt(n);
 const MIN_TOGETHER = 3;
 
 async function openMy(){
-  if(!MY.data){ MY.data = await api.my_get(); setRange(7); }
+  if(!MY.data){ MY.data = await api.my_get(); setRange(1); }
   renderMy();
 }
-window.onMyUpdate = d => { MY.data = d; if(!MY.from) setRange(7); renderMy(); };
+window.onMyUpdate = d => { MY.data = d; if(!MY.from) setRange(1); renderMy(); };
 
 function setRange(days){
   MY.days = days;
@@ -488,6 +489,7 @@ function renderMy(){
 }
 
 function renderChart(days){
+  if(days.length === 1) return renderChartDay(days[0]);
   const svg = $('myChart'), W = 400, H = 180, L = 40, R = 10, T = 12, B = 26;
   const vals = days.filter(x => x.p).map(x => x.p.mmr);
   const n = days.length, xAt = i => n === 1 ? (L + W - R) / 2 : L + i * (W - L - R) / (n - 1);
@@ -544,6 +546,63 @@ function renderChart(days){
   };
   hit.onpointerleave = () => { tip.classList.add('hidden'); cross.setAttribute('visibility', 'hidden'); };
   hit.onclick = ev => { MY.day = days[idxFromEvent(ev)].k; renderMy(); };
+}
+
+/* 하루만 볼 때: 시간대별 MMR (그날 찍힌 기록 전부) */
+function renderChartDay(day){
+  const svg = $('myChart'), W = 400, H = 180, L = 40, R = 10, T = 12, B = 26;
+  const pts = (MY.data.history || []).filter(x => x.t.slice(0,10) === day.k);
+  const prev = prevMmr(day.k);
+  const mins = t => +t.slice(11,13) * 60 + +t.slice(14,16);
+  // 가로축: 0시~24시, 오늘이면 지금 시각까지
+  const isToday = day.k === ymd(new Date());
+  const endMin = isToday ? Math.max(60, Math.ceil((new Date().getHours()*60 + new Date().getMinutes()) / 60) * 60) : 1440;
+  const xAt = m => L + (W - L - R) * Math.min(m, endMin) / endMin;
+  const vals = pts.map(x => x.mmr).concat(prev != null ? [prev] : []);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if(!vals.length){ lo = 0; hi = 1; }
+  const padv = Math.max(10, Math.round((hi - lo) * 0.15)); lo -= padv; hi += padv;
+  const yAt = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  let o = '';
+  for(let i = 0; i <= 2; i++){
+    const v = lo + (hi - lo) * i / 2, y = yAt(v);
+    o += `<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="#2a2e39" stroke-width="1"/>`;
+    if(vals.length) o += `<text x="${L-6}" y="${y+3.5}" text-anchor="end" font-size="10" fill="#8b91a1">${fmt(Math.round(v))}</text>`;
+  }
+  // 시간 눈금
+  const stepH = endMin <= 360 ? 1 : endMin <= 720 ? 2 : 4;
+  for(let h = 0; h * 60 <= endMin; h += stepH)
+    o += `<text x="${xAt(h*60)}" y="${H-8}" text-anchor="middle" font-size="10" fill="#8b91a1">${h}시</text>`;
+  // 게임한 시각: 바닥에 승(파랑)/패(빨강) 점
+  day.games.forEach(g => o += `<circle cx="${xAt(mins(g.t||'T00:00'))}" cy="${H-B}" r="3" fill="${g.win?'#4c8dff':'#ff5a6a'}"><title>${esc((g.t||'').slice(11,16))} ${g.win?'승리':'패배'} · ${esc(g.champ)}</title></circle>`);
+  // 어제 마지막 MMR에서 시작
+  const line = (prev != null ? [[xAt(0), yAt(prev)]] : []).concat(pts.map(x => [xAt(mins(x.t)), yAt(x.mmr)]));
+  if(line.length > 1) o += `<path d="M${line.map(p => p.join(',')).join('L')}" fill="none" stroke="${LINE}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  if(prev != null) o += `<circle cx="${xAt(0)}" cy="${yAt(prev)}" r="3" fill="#8b91a1"/>`;
+  pts.forEach(x => o += `<circle cx="${xAt(mins(x.t))}" cy="${yAt(x.mmr)}" r="4" fill="${LINE}" stroke="${SURF}" stroke-width="2"/>`);
+  if(!pts.length) o += `<text x="${(L+W-R)/2}" y="${H/2}" text-anchor="middle" font-size="12" fill="#8b91a1">오늘은 아직 MMR 기록이 없어요</text>`;
+  o += `<line id="myCross" x1="0" x2="0" y1="${T-4}" y2="${H-B+4}" stroke="#8b91a1" stroke-width="1" stroke-dasharray="3 3" visibility="hidden"/>`;
+  o += `<rect id="myHit" x="${L-10}" y="0" width="${W-L-R+20}" height="${H}" fill="transparent"/>`;
+  svg.innerHTML = o;
+
+  const hit = $('myHit'), tip = $('myTip'), cross = $('myCross');
+  hit.onpointermove = ev => {
+    if(!pts.length) return;
+    const r = svg.getBoundingClientRect(), x = (ev.clientX - r.left) * W / r.width;
+    let best = pts[0]; pts.forEach(p => { if(Math.abs(xAt(mins(p.t)) - x) < Math.abs(xAt(mins(best.t)) - x)) best = p; });
+    const bx = xAt(mins(best.t));
+    cross.setAttribute('x1', bx); cross.setAttribute('x2', bx); cross.setAttribute('visibility', 'visible');
+    tip.textContent = '';
+    const b = document.createElement('b'); b.textContent = fmt(best.mmr);
+    const k = document.createElement('div'); k.className = 'k';
+    const chg = prev != null ? ` · 어제보다 ${sgn(best.mmr - prev)}` : '';
+    k.textContent = `${best.t.slice(11,16)} 기록${chg}`;
+    tip.append(b, k); tip.classList.remove('hidden');
+    const box = $('myChartBox').getBoundingClientRect();
+    let left = (bx * r.width / W) + 10; if(left + tip.offsetWidth > box.width) left -= tip.offsetWidth + 20;
+    tip.style.left = left + 'px'; tip.style.top = '8px';
+  };
+  hit.onpointerleave = () => { tip.classList.add('hidden'); cross.setAttribute('visibility', 'hidden'); };
 }
 
 /* 그림: 처음엔 빈 칸으로 그리고, 앱에서 받아와 채움 (PC에 저장돼 다음부터 바로 나옴) */
