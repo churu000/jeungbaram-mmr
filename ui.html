@@ -141,7 +141,10 @@ function pctText(p){ return p < 1 ? p.toFixed(2) : p < 10 ? p.toFixed(1) : Math.
 function scoreHtml(found, mmr, rank, siteTier){
   if(!found && (mmr === null || mmr === undefined)) return '<span class="muted">기록 없음</span>';
   const t = tierOf(rank, siteTier);
-  const sub = rank || '';   // 등수만 표시 (티어는 아이콘으로)
+  /* 등수 + 상위 % : 둘 다 칼바람 분석기 조회 결과의 '등수 / 전체 인원'으로 계산 */
+  const nums = String(rank || '').replace(/,/g,'').match(/\d+/g);
+  const pct = nums && nums.length >= 2 && +nums[1] > 0 ? (+nums[0]) / (+nums[1]) * 100 : null;
+  const sub = pct != null ? `${rank} · 상위 ${pctText(pct)}%` : (rank || '');
   return `<span class="val">${t ? tierIcon(t) : ''}${fmt(mmr)}</span>${sub ? `<small title="${t ? esc(t.name) : ''}">${esc(sub)}</small>` : ''}`;
 }
 
