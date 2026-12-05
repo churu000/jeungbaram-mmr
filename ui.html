@@ -138,7 +138,9 @@
   .game.open .gdet{display:block}
   .gdet .lbl{color:var(--sub);font-size:11px;margin:4px 0 2px}
   .gdet .names{font-size:12px;line-height:1.5}
-  .teams .p{display:flex;align-items:center;gap:4px}
+  .teams .p{display:flex;align-items:center;gap:4px;min-width:0}
+  .teams .p .nm{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+  .teams .p.me .nm{color:var(--gold)}
   .dayhead .btn{padding:2px 8px;font-size:11px}
   details.fold{margin-top:12px}
   details.fold>summary{cursor:pointer;color:var(--sub);font-size:12px;list-style:none;display:flex;align-items:center;gap:6px;padding:4px 0}
@@ -669,7 +671,7 @@ function personHtml(p, g, me){
     ? `<span class="r">${tierOf('', m.tier) ? tierIcon(tierOf('', m.tier)) : ''}${fmt(m.mmr)}</span>`
     : (p.name && g.mmrs ? '<span class="r"><span class="muted">-</span></span>' : '');
   return `<div class="p ${me?'me':''}" title="${esc(p.name || '이름 비공개')}">${p.champ_id ? ic('c:'+p.champ_id, p.champ, 'cs') : ''}
-    <span style="overflow:hidden;text-overflow:ellipsis">${p.name ? esc(p.name) : '<span>이름 비공개</span>'}</span>${proBadge(p.pro)}${r}</div>`;
+    <span class="nm">${p.name ? esc(p.name) : '<span>이름 비공개</span>'}</span>${proBadge(p.pro)}${r}</div>`;
 }
 const OPEN = new Set();   // 펼쳐 둔 게임
 function impClass(v){ return v == null ? '' : v >= 75 ? 'hi' : v < 55 ? 'lo' : ''; }   // 킬 관여율 기준
