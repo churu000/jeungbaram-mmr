@@ -646,6 +646,81 @@ class Assets:
             return "data:image/png;base64," + base64.b64encode(f.read()).decode()
 
 
+# ---------------------------------------------------------------- 프로 선수 (Leaguepedia 공개 데이터)
+PRO_URL = ("https://lol.fandom.com/wiki/Special:CargoExport?tables=Players"
+           "&fields=ID,Team,Role,SoloqueueIds"
+           "&where=SoloqueueIds%20LIKE%20%22%25KR:%25%22%20AND%20IsRetired%3D%22No%22"
+           "&limit=5000&format=json")
+
+
+def _parse_kr_ids(text):
+    """위키 글자("KR: Hide on bush#KR1<br>EUW: ...")에서 한국 서버 계정만 뽑기"""
+    import html
+    t = html.unescape(html.unescape(str(text or "")))
+    t = t.replace("'" * 3, "")          # 위키 굵게 표시 제거
+    out = []
+    for part in re.split(r"(?i)<br\s*/?>|\n", t):
+        m = re.match(r"\s*KR\s*:\s*(.+)", part)
+        if not m:
+            continue
+        for one in re.split(r"[,/]", m.group(1)):   # 라이엇 ID에는 , / 가 들어갈 수 없음
+            one = re.sub(r"<[^>]+>", "", one).strip()
+            if valid_name(one):
+                out.append(one)
+            elif one and "#" not in one and len(one) <= 16:
+                out.append(one + "#KR1")   # 라이엇 ID 이전 소환사명 -> 한국 서버 기본 태그
+    return out
+
+
+class ProList:
+    """현역 프로의 한국 서버 솔로랭크 계정 (Leaguepedia, 하루 한 번 갱신)"""
+
+    def __init__(self):
+        self.map = {}
+        self._tried = 0
+        self._lock = threading.Lock()
+        self.file = os.path.join(DATA_DIR, "assets", "pros.json")
+
+    def ensure(self):
+        if self.map and os.path.exists(self.file) and time.time() - os.path.getmtime(self.file) < 86400:
+            return self.map
+        with self._lock:
+            if not self.map and os.path.exists(self.file):
+                try:
+                    with open(self.file, encoding="utf-8") as f:
+                        self.map = json.load(f)
+                except Exception:
+                    pass
+            stale = not os.path.exists(self.file) or time.time() - os.path.getmtime(self.file) >= 86400
+            if stale and time.time() - self._tried > 600:
+                self._tried = time.time()
+                try:
+                    req = urllib.request.Request(PRO_URL, headers={"User-Agent": "JeungbaramMMR (personal app)"})
+                    with _web_open(req, 30) as r:
+                        rows = json.loads(r.read().decode("utf-8"))
+                    m = {}
+                    for x in rows:
+                        for rid in _parse_kr_ids(x.get("SoloqueueIds")):
+                            m[norm(rid)] = {"player": x.get("ID", ""), "team": x.get("Team") or "", "role": x.get("Role") or ""}
+                    if m:
+                        self.map = m
+                        os.makedirs(os.path.dirname(self.file), exist_ok=True)
+                        with open(self.file, "w", encoding="utf-8") as f:
+                            json.dump(m, f, ensure_ascii=False)
+                        log(f"프로 선수 목록 갱신: 계정 {len(m)}개")
+                except Exception as e:
+                    log(f"프로 선수 목록 불러오기 실패: {e}")
+        return self.map
+
+    def get(self, name):
+        if not name:
+            return None
+        return self.ensure().get(norm(name))
+
+
+PROS = ProList()
+
+
 # ---------------------------------------------------------------- MY MMR (내 MMR 기록 + 내 게임 기록)
 SNAPSHOT_HOURS = 3          # 앱이 켜져 있으면 이 간격으로 내 MMR 기록
 GAME_MODES = ("KIWI",)      # 증바람(아수라장)만 기록
@@ -854,7 +929,8 @@ class MyMmr:
             aug_ids = [int(m) for x in g.get("augs", []) for m in re.findall(r"^증강 (\d+)$", x)]
         cid = g.get("champ_id") or A.champ_id(g.get("champ"))
         person = lambda p: {"name": p.get("name", ""), "champ": p.get("champ", ""),
-                            "champ_id": p.get("champ_id") or A.champ_id(p.get("champ"))}
+                            "champ_id": p.get("champ_id") or A.champ_id(p.get("champ")),
+                            "pro": PROS.get(p.get("name"))}
         augs_meta = A.ensure("augs")
         items_meta = A.ensure("items")
         return {**{k: g.get(k) for k in ("id", "t", "dur", "mode", "win", "kda", "impact", "mmrs", "mmr_at", "mmr_when")},
@@ -1103,6 +1179,9 @@ class Api:
             except Exception as e:
                 log(traceback.format_exc())
                 game["error"] = str(e)
+            for p in game["players"]:
+                if not p.get("hidden"):
+                    p["pro"] = PROS.get(p["name"])
             self._game = game
             self._push("onGameResult", game)
 

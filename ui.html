@@ -56,7 +56,7 @@
   .saved .when{color:var(--sub);font-size:11px}
   .err{color:var(--enemy);margin:6px 0}
   .empty{color:var(--sub);text-align:center;padding:24px 0}
-  body{padding-bottom:30px}
+  body{padding-bottom:44px}
   footer{position:fixed;left:0;right:0;bottom:0;padding:6px 12px;text-align:right;font-size:11px;color:var(--sub);background:var(--bg);border-top:1px solid var(--line)}
   footer b{color:var(--gold);font-weight:normal}
   .setbox{margin:8px 12px 0;padding:10px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line)}
@@ -127,6 +127,7 @@
   .teams .p.me{color:var(--gold);font-weight:bold}
   .teams .h .avg{color:var(--sub);font-weight:normal}
   .mmrnote{color:var(--sub);font-size:11px;margin-top:6px}
+  .pro{display:inline-block;font-size:10px;font-weight:bold;line-height:1;padding:2px 4px;margin-left:4px;border-radius:3px;background:linear-gradient(90deg,#f2c14e,#e08a2e);color:#1a1a1a;vertical-align:1px;white-space:nowrap;flex:none}
   .gsum{display:flex;align-items:center;gap:8px;cursor:pointer}
   .gsum .mid{flex:1;min-width:0}
   .gsum .icons{display:flex;flex-wrap:wrap;gap:3px;margin-top:3px;align-items:center}
@@ -219,7 +220,7 @@
 </main>
 
 
-<footer><span id="ver"></span> · MMR 데이터: 칼바람 분석기(aram-mayhem.com) · made <b>by 츄르를 츄르룹</b></footer>
+<footer><span id="ver"></span> · MMR: 칼바람 분석기(aram-mayhem.com) · 프로: Leaguepedia · made <b>by 츄르를 츄르룹</b></footer>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -285,12 +286,18 @@ function avg(list){
   const v = list.filter(p => p.mmr !== null && p.mmr !== undefined).map(p => p.mmr);
   return v.length ? Math.round(v.reduce((a,b)=>a+b,0)/v.length) : null;
 }
+/* 프로 선수 표시 (Leaguepedia에 등록된 현역 선수의 대표 계정) */
+function proBadge(pro){
+  if(!pro || !pro.player) return '';
+  const tip = [pro.team, pro.player, pro.role].filter(Boolean).join(' · ');
+  return `<span class="pro" title="프로 선수: ${esc(tip)} (출처: Leaguepedia)">PRO · ${esc(pro.player)}</span>`;
+}
 function teamHtml(title, cls, players, loading){
   const a = avg(players);
   const rows = players.map(p => `
     <div class="row ${p.me?'me':''}">
       <span class="champ">${esc(p.champ)}</span>
-      <span class="name" title="${p.hidden?'':esc(p.name)}">${p.hidden?'<span class="muted">이름 비공개</span>':esc(p.name)}${p.me?' <span class="muted">(나)</span>':''}</span>
+      <span class="name" title="${p.hidden?'':esc(p.name)}">${p.hidden?'<span class="muted">이름 비공개</span>':esc(p.name)}${p.me?' <span class="muted">(나)</span>':''}${proBadge(p.pro)}</span>
       <span class="mmr">${p.hidden ? '<span class="muted">-</span>' : loading ? '<span class="spin"></span>' : scoreHtml(p.found, p.mmr, p.rank, p.tier)}</span>
     </div>`).join('');
   return `<div class="team ${cls}">
@@ -660,7 +667,7 @@ function personHtml(p, g, me){
     ? `<span class="r">${tierOf('', m.tier) ? tierIcon(tierOf('', m.tier)) : ''}${fmt(m.mmr)}</span>`
     : (p.name && g.mmrs ? '<span class="r"><span class="muted">-</span></span>' : '');
   return `<div class="p ${me?'me':''}" title="${esc(p.name || '이름 비공개')}">${p.champ_id ? ic('c:'+p.champ_id, p.champ, 'cs') : ''}
-    <span style="overflow:hidden;text-overflow:ellipsis">${p.name ? esc(p.name) : '<span>이름 비공개</span>'}</span>${r}</div>`;
+    <span style="overflow:hidden;text-overflow:ellipsis">${p.name ? esc(p.name) : '<span>이름 비공개</span>'}</span>${proBadge(p.pro)}${r}</div>`;
 }
 const OPEN = new Set();   // 펼쳐 둔 게임
 function impClass(v){ return v == null ? '' : v >= 75 ? 'hi' : v < 55 ? 'lo' : ''; }   // 킬 관여율 기준
