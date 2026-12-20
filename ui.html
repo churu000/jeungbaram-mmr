@@ -65,6 +65,14 @@
   .updbar .grow{flex:1}
   /* ---------- MY MMR ---------- */
   .myid{display:flex;gap:6px;margin-bottom:10px}
+  .accs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+  .acc{display:flex;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:4px 6px 4px 10px;cursor:pointer;font-size:12px;max-width:100%}
+  .acc.on{border-color:var(--gold);background:#2a2410}
+  .acc .an{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px}
+  .acc .am{color:var(--sub);display:inline-flex;align-items:center;gap:3px}
+  .acc .am .tier{height:12px}
+  .acc .ax{color:var(--sub);padding:0 4px;border-radius:50%}
+  .acc .ax:hover{color:var(--enemy)}
   .myid input{flex:1;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 8px;font:inherit;user-select:text}
   .myid input:focus{border-color:var(--gold)}
   .mycur{display:flex;align-items:center;gap:10px;background:var(--panel);border-radius:8px;padding:10px 12px;margin-bottom:10px}
@@ -199,9 +207,10 @@
 </main>
 
 <main id="viewMy" class="hidden">
+  <div class="accs" id="myAccs"></div>
   <div class="myid">
-    <input id="myId" placeholder="내 닉네임#태그 (한 번 저장하면 고정돼요)">
-    <button class="btn primary" id="myIdBtn">저장</button>
+    <input id="myId" placeholder="아이디 추가 (닉네임#태그)" title="롤에 로그인한 계정은 자동으로 추가돼요">
+    <button class="btn primary" id="myIdBtn">추가</button>
     <button class="btn" id="myRefresh" title="지금 내 MMR과 게임 기록 다시 불러오기">⟳</button>
   </div>
   <div id="myCur" class="mycur"></div>
@@ -457,7 +466,7 @@ $('myIdBtn').onclick = async () => {
   try{
     const r = await api.my_set_id(v);
     if(r.error){ toast(r.error); return; }
-    MY.data = r; MY.day = null; renderMy(); toast('내 아이디를 저장했어요. MMR을 불러오는 중…');
+    MY.data = r; MY.day = null; OPEN.clear(); $('myId').value = ''; renderMy(); toast(`${r.my_id} 기록을 보여드려요. MMR을 불러오는 중…`);
   } finally { $('myIdBtn').disabled = false; }
 };
 $('myId').addEventListener('keydown', e => { if(e.key === 'Enter') $('myIdBtn').click(); });
@@ -465,6 +474,28 @@ $('myRefresh').onclick = async () => {
   const b = $('myRefresh'); b.disabled = true; b.innerHTML = '<span class="spin"></span>';
   try{ MY.data = await api.my_refresh(); renderMy(); } finally { b.disabled = false; b.textContent = '⟳'; }
 };
+
+/* 저장된 아이디 목록: 누르면 그 아이디의 그래프·전적, ×는 삭제 */
+function renderAccounts(d){
+  const box = $('myAccs');
+  const list = d.accounts || [];
+  box.innerHTML = list.map(a => {
+    const t = tierOf('', a.tier);
+    return `<div class="acc ${nk(a.id) === nk(d.my_id) ? 'on' : ''}" data-id="${esc(a.id)}" title="${esc(a.id)} · 게임 ${a.games}판">
+      <span class="an">${esc(a.id)}</span>
+      ${a.mmr != null ? `<span class="am">${t ? tierIcon(t) : ''}${fmt(a.mmr)}</span>` : ''}
+      <span class="ax" data-del="1" title="이 아이디와 기록 삭제">✕</span></div>`;
+  }).join('');
+  box.querySelectorAll('.acc').forEach(el => el.onclick = async ev => {
+    const id = el.dataset.id;
+    if(ev.target.dataset.del){
+      if(!confirm(`${id}의 MMR 기록과 게임 기록을 모두 지울까요? 되돌릴 수 없어요.`)) return;
+      MY.data = await api.my_remove_id(id); MY.day = null; OPEN.clear(); renderMy(); return;
+    }
+    if(nk(id) === nk(MY.data.my_id)) return;
+    MY.data = await api.my_set_id(id); MY.day = null; OPEN.clear(); renderMy();
+  });
+}
 
 /* 기간 안의 날짜별 정보: 그날 마지막 MMR, 게임 수, 승리 수 */
 function buildDays(){
@@ -485,12 +516,12 @@ function prevMmr(k){
 
 function renderMy(){
   const d = MY.data; if(!d) return;
-  if(document.activeElement !== $('myId')) $('myId').value = d.my_id || '';
+  renderAccounts(d);
   document.querySelectorAll('.ranges .btn').forEach(b => b.classList.toggle('on', +b.dataset.days === MY.days));
   // 현재 MMR
   const c = d.current;
   if(!d.my_id){
-    $('myCur').innerHTML = '<div class="empty" style="padding:6px 0">내 닉네임#태그를 입력하고 저장하세요. 롤이 켜져 있으면 자동으로 채워져요.</div>';
+    $('myCur').innerHTML = '<div class="empty" style="padding:6px 0">아이디를 추가하세요. 롤을 켜두면 로그인한 계정이 자동으로 추가돼요.</div>';
   } else if(!c){
     $('myCur').innerHTML = `<div class="muted">${esc(d.my_id)} — 아직 기록이 없어요. ⟳를 눌러 불러오세요.</div>`;
   } else {

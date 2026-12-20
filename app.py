@@ -734,83 +734,129 @@ def _rank_parts(rank):
 
 
 class MyMmr:
-    """MMR 숫자는 칼바람 분석기, 게임 내용은 롤 클라이언트(내 전적 기록)에서 가져옴"""
+    """아이디(계정)마다 따로 저장: MMR 기록(칼바람 분석기) + 게임 기록(롤 클라이언트 전적)
+
+    store.data["accounts"] = {norm(아이디): {"id": "닉네임#태그", "puuid": "", "mmr_history": [...], "games": [...]}}
+    store.data["my_id"]    = MY MMR 화면에서 지금 보고 있는 아이디
+    """
 
     def __init__(self, api, store, site, lcu):
         self.api, self.store, self.site, self.lcu = api, store, site, lcu
-        d = store.data
-        d.setdefault("my_id", "")
-        d.setdefault("mmr_history", [])
-        d.setdefault("games", [])
         self._lock = threading.Lock()
         self._sync_lock = threading.Lock()   # 전적 불러오기는 한 번에 하나만
         self.assets = Assets(lcu)
-        self._me_puuid = None
-        self._dedupe()
         self._diag_done = False
+        self._migrate()
+        for a in list(self.store.data["accounts"].values()):
+            self._dedupe(a)
 
-    # ---- 내 아이디
-    def detect_id(self):
+    # ---- 저장 구조
+    def _migrate(self):
+        """예전 버전(아이디 하나에 기록이 섞여 저장)을 아이디별 구조로 옮기기"""
+        d = self.store.data
+        d.setdefault("my_id", "")
+        if "accounts" not in d:
+            d["accounts"] = {}
+            if d.get("my_id"):
+                d["accounts"][norm(d["my_id"])] = {"id": d["my_id"], "puuid": "",
+                                                   "mmr_history": d.get("mmr_history", []), "games": d.get("games", [])}
+            d.pop("mmr_history", None)
+            d.pop("games", None)
+            self.store.save()
+            log("MY MMR 저장 구조를 아이디별로 바꿨어요")
+
+    def _acc(self, name, create=True):
+        if not name:
+            return None
+        accs = self.store.data["accounts"]
+        k = norm(name)
+        if k not in accs and create:
+            accs[k] = {"id": name, "puuid": "", "mmr_history": [], "games": []}
+        return accs.get(k)
+
+    def _selected(self):
+        return self._acc(self.store.data.get("my_id"), create=False)
+
+    # ---- 롤에 로그인된 계정
+    def client_account(self):
+        """(닉네임#태그, puuid) 또는 ("", "")"""
         try:
             me = self.lcu.get("/lol-summoner/v1/current-summoner")
-            self._me_puuid = me.get("puuid") or self._me_puuid
             if me.get("gameName") and me.get("tagLine"):
-                return f'{me["gameName"]}#{me["tagLine"]}'
+                return f'{me["gameName"]}#{me["tagLine"]}', me.get("puuid", "")
         except Exception:
             pass
-        return ""
+        return "", ""
 
+    def detect_id(self):
+        return self.client_account()[0]
+
+    # ---- 아이디 선택 / 추가 / 삭제 (기록은 절대 지우지 않음)
     def set_id(self, text):
         names = parse_names(text)
         if not names:
             return {"error": "닉네임#태그 형식으로 적어주세요. (예: 홍길동#KR1)"}
-        if norm(names[0]) != norm(self.store.data.get("my_id", "")):
+        with self._lock:
+            a = self._acc(names[0])
+            a["id"] = names[0]
             self.store.data["my_id"] = names[0]
-            self.store.data["mmr_history"] = []   # 다른 아이디로 바꾸면 기록을 새로 시작
-            self.store.data["games"] = []
             self.store.save()
         threading.Thread(target=self.refresh, daemon=True).start()
         return self.data()
 
-    # ---- 내 MMR 기록 (칼바람 분석기)
-    def snapshot(self, why):
-        my = self.store.data.get("my_id")
-        if not my:
-            return None
-        try:
-            r = self.site.lookup([my])[0]
-        except Exception as e:
-            log(f"내 MMR 기록 실패: {e}")
-            return None
-        if not r.get("found"):
-            return None
-        rk, total = _rank_parts(r.get("rank"))
-        point = {"t": datetime.now().isoformat(timespec="seconds"), "mmr": r.get("mmr"),
-                 "rank": rk, "total": total, "rank_text": r.get("rank", ""), "tier": r.get("tier", ""), "why": why}
+    def remove_id(self, name):
         with self._lock:
-            h = self.store.data["mmr_history"]
-            # 10분 안에 또 기록하면 마지막 것을 갱신
-            if h and (datetime.fromisoformat(point["t"]) - datetime.fromisoformat(h[-1]["t"])).total_seconds() < 600:
-                h[-1] = point
-            else:
-                h.append(point)
-            del h[:-MAX_HISTORY]
+            self.store.data["accounts"].pop(norm(name), None)
+            if norm(self.store.data.get("my_id", "")) == norm(name):
+                rest = list(self.store.data["accounts"].values())
+                self.store.data["my_id"] = rest[0]["id"] if rest else ""
             self.store.save()
-        return point
+        return self.data()
 
-    # ---- 내 게임 기록 (롤 클라이언트)
-    def _parse_game(self, d):
+    # ---- MMR 기록 (칼바람 분석기): 저장된 아이디 전부 한 번에
+    def snapshot(self, why):
+        accs = list(self.store.data["accounts"].values())
+        names = [a["id"] for a in accs if a.get("id")]
+        results = []
+        for i in range(0, len(names), 10):
+            try:
+                results += self.site.lookup(names[i:i + 10])
+            except Exception as e:
+                log(f"MMR 기록 실패: {e}")
+                return
+        now = datetime.now().isoformat(timespec="seconds")
+        with self._lock:
+            for r in results:
+                a = self._acc(r["name"], create=False)
+                if not a or not r.get("found"):
+                    continue
+                rk, total = _rank_parts(r.get("rank"))
+                point = {"t": now, "mmr": r.get("mmr"), "rank": rk, "total": total,
+                         "rank_text": r.get("rank", ""), "tier": r.get("tier", ""), "why": why}
+                h = a.setdefault("mmr_history", [])
+                # 10분 안에 또 기록하면 마지막 것을 갱신
+                if h and (datetime.fromisoformat(now) - datetime.fromisoformat(h[-1]["t"])).total_seconds() < 600:
+                    h[-1] = point
+                else:
+                    h.append(point)
+                del h[:-MAX_HISTORY]
+            self.store.save()
+
+    # ---- 게임 기록 (롤 클라이언트)
+    def _find_player(self, d, puuid="", name=""):
         idents = {pi.get("participantId"): (pi.get("player") or {}) for pi in d.get("participantIdentities", [])}
-        my = norm(self.store.data.get("my_id", ""))
-        me = None
         for p in d.get("participants", []):
             pl = idents.get(p.get("participantId"), {})
             full = f'{pl.get("gameName", "")}#{pl.get("tagLine", "")}'
-            if (self._me_puuid and pl.get("puuid") == self._me_puuid) or (my and norm(full) == my):
-                me = p
-                break
+            if (puuid and pl.get("puuid") == puuid) or (name and norm(full) == norm(name)):
+                return p
+        return None
+
+    def _parse_game(self, d, puuid="", name=""):
+        me = self._find_player(d, puuid, name)
         if not me:
             return None
+        idents = {pi.get("participantId"): (pi.get("player") or {}) for pi in d.get("participantIdentities", [])}
         st = me.get("stats", {}) or {}
         if not self._diag_done:
             self._diag_done = True
@@ -822,10 +868,10 @@ class MyMmr:
             if p is me:
                 continue
             pl = idents.get(p.get("participantId"), {})
-            name = f'{pl["gameName"]}#{pl["tagLine"]}' if pl.get("gameName") and pl.get("tagLine") else ""
-            people.append({"name": name, "champ": self.lcu.champ_name(p.get("championId")), "champ_id": p.get("championId"),
+            pname = f'{pl["gameName"]}#{pl["tagLine"]}' if pl.get("gameName") and pl.get("tagLine") else ""
+            people.append({"name": pname, "champ": self.lcu.champ_name(p.get("championId")), "champ_id": p.get("championId"),
                            "ally": p.get("teamId") == me.get("teamId")})
-        # 영향력: 우리 팀 안에서 내 몫 (딜량 / 받은 피해 / 킬+어시스트), 5명이 같으면 각 20%
+        # 영향력: 우리 팀 안에서 내 몫 (딜량 / 받은 피해 / 킬+어시스트), 킬 관여율
         team = [p for p in d.get("participants", []) if p.get("teamId") == me.get("teamId")]
         sv = lambda p, k: (p.get("stats") or {}).get(k, 0) or 0
         def share(f):
@@ -841,15 +887,14 @@ class MyMmr:
                   "score": round(sum(parts) / len(parts), 1) if parts else None}
         # 게임 중에 조회해 둔 MMR이 있으면 그대로 저장 (게임 당시 값)
         mmrs = {}
-        for x in people + [{"name": self.store.data.get("my_id", "")}]:
+        for x in people + [{"name": name}]:
             c = self.api._cache.get(norm(x["name"])) if x.get("name") else None
             if c:
                 mmrs[norm(x["name"])] = {"mmr": c.get("mmr"), "tier": c.get("tier", ""), "found": c.get("found", False)}
         created = d.get("gameCreation") or 0
         return {
-            "impact": impact,
-            "mmrs": mmrs,
-            "mmr_at": "game" if mmrs else "",
+            "impact": impact, "mmrs": mmrs, "mmr_at": "game" if mmrs else "",
+            "owner_ok": True,
             "id": d.get("gameId"),
             "t": datetime.fromtimestamp(created / 1000).isoformat(timespec="seconds") if created else "",
             "dur": d.get("gameDuration", 0),
@@ -864,23 +909,22 @@ class MyMmr:
             "enemies": [x for x in people if not x["ally"]],
         }
 
-    def _dedupe(self):
+    def _dedupe(self, acc):
         """같은 게임이 두 번 저장된 경우 하나만 남김 (정보가 더 많은 쪽)"""
         with self._lock:
+            gs = acc.get("games", [])
             best = {}
-            for g in self.store.data.get("games", []):
+            for g in gs:
                 k = g.get("id")
                 score = len(g.get("mmrs") or {}) + (1 if g.get("impact") else 0)
                 if k not in best or score > best[k][0]:
                     best[k] = (score, g)
-            if len(best) != len(self.store.data.get("games", [])):
-                log(f"중복 게임 정리: {len(self.store.data['games']) - len(best)}개")
-                self.store.data["games"] = sorted((v[1] for v in best.values()), key=lambda x: x.get("t", ""))
+            if len(best) != len(gs):
+                log(f"중복 게임 정리 ({acc.get('id')}): {len(gs) - len(best)}개")
+                acc["games"] = sorted((v[1] for v in best.values()), key=lambda x: x.get("t", ""))
                 self.store.save()
 
     def sync_games(self):
-        if not self.store.data.get("my_id"):
-            return 0
         if not self._sync_lock.acquire(blocking=False):
             return 0   # 이미 다른 곳에서 불러오는 중
         try:
@@ -889,59 +933,101 @@ class MyMmr:
             self._sync_lock.release()
 
     def _sync_games(self):
+        name, puuid = self.client_account()
+        if not name:
+            return 0
         try:
-            self.detect_id()
             lst = self.lcu.get("/lol-match-history/v1/products/lol/current-summoner/matches?begIndex=0&endIndex=40")
         except Exception as e:
             if not isinstance(e, ConnectionError):
                 log(f"전적 기록 불러오기 실패: {e}")
             return 0
-        games = (lst.get("games") or {}).get("games") or []
         with self._lock:
-            known = {g["id"] for g in self.store.data["games"]}
+            acc = self._acc(name)          # 롤에 로그인된 계정 (처음 보는 계정이면 자동 추가)
+            acc["id"], acc["puuid"] = name, puuid
+            if not self.store.data.get("my_id"):
+                self.store.data["my_id"] = name
+            known = {g["id"] for g in acc["games"]}
         added = 0
-        for g in games:
+        for g in (lst.get("games") or {}).get("games") or []:
             gid = g.get("gameId")
             if gid in known or g.get("gameMode") not in GAME_MODES:
                 continue
             try:
-                rec = self._parse_game(self.lcu.get(f"/lol-match-history/v1/games/{gid}"))
+                rec = self._parse_game(self.lcu.get(f"/lol-match-history/v1/games/{gid}"), puuid, name)
             except Exception as e:
                 log(f"게임 {gid} 불러오기 실패: {e}")
                 continue
             if rec:
                 with self._lock:
-                    if any(x.get("id") == rec["id"] for x in self.store.data["games"]):
+                    if any(x.get("id") == rec["id"] for x in acc["games"]):
                         continue
-                    self.store.data["games"].append(rec)
+                    acc["games"].append(rec)
                 added += 1
-        # 예전에 저장된 게임은 상세를 다시 받아 영향력 채우기 (한 번에 최대 60판)
+        fixed = self._fix_old_games()
+        if added or fixed:
+            with self._lock:
+                for a in self.store.data["accounts"].values():
+                    a["games"].sort(key=lambda x: x.get("t", ""))
+                    del a["games"][:-MAX_GAMES]
+                self.store.save()
+        return added
+
+    def _fix_old_games(self):
+        """예전에 저장된 게임 확인 (한 번에 최대 60판):
+        - 실제로 그 아이디가 플레이한 게임인지 확인하고, 다른 계정의 게임이면 그 계정으로 옮김
+        - 영향력이 없는 게임은 채움"""
+        todo = []
         with self._lock:
-            old = [g for g in self.store.data["games"] if "impact" not in g][-60:]
-        filled = 0
-        for g in old:
+            for a in self.store.data["accounts"].values():
+                for g in a["games"]:
+                    if not g.get("owner_ok") or "impact" not in g:
+                        todo.append((a, g))
+        todo = todo[-60:]
+        changed = 0
+        for a, g in todo:
             try:
-                rec = self._parse_game(self.lcu.get(f"/lol-match-history/v1/games/{g['id']}"))
-            except Exception:
-                g["impact"] = {}   # 더 이상 받을 수 없는 게임
+                d = self.lcu.get(f"/lol-match-history/v1/games/{g['id']}")
+            except Exception as e:
+                if isinstance(e, ConnectionError):
+                    break           # 롤이 꺼져 있으면 다음에
+                with self._lock:    # 더 이상 받을 수 없는 게임은 그대로 둠
+                    g["owner_ok"] = True
+                    g.setdefault("impact", {})
+                changed += 1
                 continue
-            if rec:
-                with self._lock:
+            owner_name, owner_puuid = a["id"], a.get("puuid", "")
+            if not self._find_player(d, owner_puuid, owner_name):
+                # 이 아이디가 없는 게임 -> 같은 챔피언을 한 사람이 실제 주인
+                idents = {pi.get("participantId"): (pi.get("player") or {}) for pi in d.get("participantIdentities", [])}
+                real = next((p for p in d.get("participants", []) if p.get("championId") == g.get("champ_id")), None)
+                pl = idents.get((real or {}).get("participantId"), {})
+                if real and pl.get("gameName") and pl.get("tagLine"):
+                    owner_name, owner_puuid = f'{pl["gameName"]}#{pl["tagLine"]}', pl.get("puuid", "")
+                else:
+                    owner_name = ""
+            rec = self._parse_game(d, owner_puuid, owner_name) if owner_name else None
+            with self._lock:
+                if rec and norm(owner_name) != norm(a["id"]):
+                    # 다른 계정의 게임 -> 옮기기
+                    a["games"] = [x for x in a["games"] if x is not g]
+                    to = self._acc(owner_name)
+                    if owner_puuid:
+                        to["puuid"] = owner_puuid
+                    rec["mmrs"], rec["mmr_at"] = g.get("mmrs") or {}, g.get("mmr_at", "")
+                    if not any(x.get("id") == rec["id"] for x in to["games"]):
+                        to["games"].append(rec)
+                    log(f"게임 {g['id']}을(를) {a['id']} -> {owner_name} 기록으로 옮김")
+                elif rec:
                     g["impact"] = rec["impact"]
                     for k in ("champ_id", "item_ids", "aug_ids"):
                         g.setdefault(k, rec[k])
-                    for side in ("allies", "enemies"):
-                        if len(g.get(side, [])) == len(rec[side]):
-                            for a, b in zip(g[side], rec[side]):
-                                a.setdefault("champ_id", b["champ_id"])
-                filled += 1
-        if added or filled or old:
-            with self._lock:
-                gs = self.store.data["games"]
-                gs.sort(key=lambda x: x.get("t", ""))
-                del gs[:-MAX_GAMES]
-                self.store.save()
-        return added
+                    g["owner_ok"] = True
+                else:
+                    g["owner_ok"] = True
+                    g.setdefault("impact", {})
+            changed += 1
+        return changed
 
     # ---- 화면으로 보낼 데이터
     def _view_game(self, g):
@@ -971,21 +1057,27 @@ class MyMmr:
 
     def data(self):
         d = self.store.data
-        h = d.get("mmr_history", [])
-        return {"my_id": d.get("my_id", ""), "history": h,
-                "games": [self._view_game(g) for g in d.get("games", [])],
+        sel = self._selected() or {"id": d.get("my_id", ""), "mmr_history": [], "games": []}
+        h = sel.get("mmr_history", [])
+        accounts = [{"id": a["id"], "games": len(a.get("games", [])),
+                     "mmr": (a.get("mmr_history") or [{}])[-1].get("mmr"),
+                     "tier": (a.get("mmr_history") or [{}])[-1].get("tier", "")}
+                    for a in d["accounts"].values()]
+        return {"my_id": sel.get("id", ""), "accounts": accounts, "history": h,
+                "games": [self._view_game(g) for g in sel.get("games", [])],
                 "current": h[-1] if h else None}
 
     def game_mmrs(self, gid):
         """게임 당시 MMR이 없는 예전 게임: 칼바람 분석기에서 지금 MMR을 조회해 저장"""
+        acc = self._selected()
         with self._lock:
-            g = next((x for x in self.store.data["games"] if x.get("id") == gid), None)
+            g = next((x for x in (acc or {}).get("games", []) if x.get("id") == gid), None)
         if not g:
             return None
         if g.get("mmrs") and len(g["mmrs"]) >= 2:
             return self._view_game(g)
         names = [p["name"] for p in g.get("allies", []) + g.get("enemies", []) if p.get("name")]
-        names.append(self.store.data.get("my_id", ""))
+        names.append(acc["id"])
         names = [n for n in names if n][:10]
         try:
             results = self.site.lookup(names)
@@ -1001,11 +1093,6 @@ class MyMmr:
         return self._view_game(g)
 
     def refresh(self, why="새로고침"):
-        if not self.store.data.get("my_id"):
-            found = self.detect_id()
-            if found:
-                self.store.data["my_id"] = found
-                self.store.save()
         self.sync_games()
         self.snapshot(why)
         self.api._push("onMyUpdate", self.data())
@@ -1095,6 +1182,9 @@ class Api:
 
     def my_set_id(self, text):
         return self._my.set_id(text)
+
+    def my_remove_id(self, name):
+        return self._my.remove_id(name)
 
     def icons(self, keys):
         """['c:110', 'i:3084', 'a:2043', ...] -> {키: 그림}"""
