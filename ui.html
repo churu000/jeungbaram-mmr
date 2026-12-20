@@ -439,7 +439,12 @@ async function openMy(){
   if(!MY.data){ MY.data = await api.my_get(); setRange(1); }
   renderMy();
 }
-window.onMyUpdate = d => { MY.data = d; if(!MY.from) setRange(1); renderMy(); };
+window.onMyUpdate = d => {
+  const switched = MY.data && nk(MY.data.my_id) !== nk(d.my_id);
+  MY.data = d; if(!MY.from) setRange(1);
+  if(switched){ MY.day = null; OPEN.clear(); toast(`롤 로그인 계정(${d.my_id})으로 바꿨어요`); }
+  renderMy();
+};
 
 function setRange(days){
   MY.days = days;

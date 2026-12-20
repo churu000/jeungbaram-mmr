@@ -791,6 +791,57 @@ class MyMmr:
     def detect_id(self):
         return self.client_account()[0]
 
+    def _acc_for_client(self, name, puuid):
+        """롤에 로그인된 계정의 저장 칸. 같은 계정(puuid)이 예전 닉네임으로 저장돼 있으면 새 닉네임으로 이름만 바꿈"""
+        accs = self.store.data["accounts"]
+        if puuid:
+            for k, a in list(accs.items()):
+                if a.get("puuid") == puuid and k != norm(name):
+                    old = a["id"]
+                    accs.pop(k)
+                    a["id"] = name
+                    tgt = accs.get(norm(name))
+                    if tgt:   # 새 닉네임 칸이 이미 있으면 합치기
+                        known = {g["id"] for g in tgt["games"]}
+                        tgt["games"] += [g for g in a["games"] if g["id"] not in known]
+                        tgt["games"].sort(key=lambda x: x.get("t", ""))
+                        tgt["mmr_history"] = sorted(tgt["mmr_history"] + a["mmr_history"], key=lambda x: x["t"])
+                    else:
+                        accs[norm(name)] = a
+                    if norm(self.store.data.get("my_id", "")) == norm(old):
+                        self.store.data["my_id"] = name
+                    log(f"닉네임 변경 감지: {old} -> {name}")
+                    break
+        a = self._acc(name)
+        a["id"] = name
+        if puuid:
+            a["puuid"] = puuid
+        return a
+
+    def watch_client(self):
+        """롤에 다른 계정으로 로그인하면 MY MMR을 그 계정으로 자동 전환"""
+        last = None
+        while True:
+            try:
+                name, puuid = self.client_account()
+                key = puuid or norm(name)
+                if name and key != last:
+                    first = last is None
+                    last = key
+                    with self._lock:
+                        self._acc_for_client(name, puuid)
+                        changed = norm(self.store.data.get("my_id", "")) != norm(name)
+                        self.store.data["my_id"] = name
+                        self.store.save()
+                    if changed or first:
+                        if changed:
+                            log(f"로그인 계정으로 전환: {name}")
+                        self.api._push("onMyUpdate", self.data())
+                        threading.Thread(target=self.refresh, args=("로그인",), daemon=True).start()
+            except Exception as e:
+                log(f"로그인 계정 확인 실패: {e}")
+            time.sleep(10)
+
     # ---- 아이디 선택 / 추가 / 삭제 (기록은 절대 지우지 않음)
     def set_id(self, text):
         names = parse_names(text)
@@ -943,8 +994,7 @@ class MyMmr:
                 log(f"전적 기록 불러오기 실패: {e}")
             return 0
         with self._lock:
-            acc = self._acc(name)          # 롤에 로그인된 계정 (처음 보는 계정이면 자동 추가)
-            acc["id"], acc["puuid"] = name, puuid
+            acc = self._acc_for_client(name, puuid)   # 롤에 로그인된 계정 (처음 보는 계정이면 자동 추가)
             if not self.store.data.get("my_id"):
                 self.store.data["my_id"] = name
             known = {g["id"] for g in acc["games"]}
@@ -1792,6 +1842,7 @@ def main():
         threading.Thread(target=api.game_loop, daemon=True).start()
         threading.Thread(target=updater.loop, daemon=True).start()
         threading.Thread(target=api._my.loop, daemon=True).start()
+        threading.Thread(target=api._my.watch_client, daemon=True).start()
         threading.Thread(target=watcher.loop, daemon=True).start()
 
     webview.start(background)
