@@ -80,6 +80,7 @@
   .setrow{display:flex;align-items:center;gap:6px;cursor:pointer}
   .updbar{display:flex;align-items:center;gap:8px;margin:8px 12px 0;padding:8px 10px;border-radius:8px;background:#2a2410;border:1px solid var(--gold);color:var(--text);font-size:12px}
   .updbar .grow{flex:1}
+  .sitebar{background:#2a1418;border-color:var(--enemy)}
   /* ---------- MY MMR ---------- */
   .myid{display:flex;gap:6px;margin-bottom:10px}
   .accs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
@@ -199,6 +200,7 @@
   <div class="muted" style="font-size:12px;margin:2px 0 8px 22px">컴퓨터를 켜면 숨은 상태로 기다리다가 롤 클라이언트가 켜지면 창이 떠요. 롤을 끄면 다시 숨어요. 이 모드에서는 X를 눌러도 숨기만 해요.</div>
   <div style="display:flex;justify-content:flex-end"><button class="btn" id="quitBtn">앱 완전히 종료</button></div>
 </div>
+<div id="siteBar" class="updbar sitebar hidden"><span class="grow">⚠ 칼바람 분석기 조회가 안 되고 있어요. 사이트 문제라 복구되면 자동으로 다시 돼요.</span></div>
 <div id="updBar" class="updbar hidden"><span class="grow" id="updText"></span><button class="btn primary" id="updBtn">지금 업데이트</button></div>
 
 <main id="viewGame">
@@ -421,6 +423,7 @@ window.onGameResult = game => {
   $('refreshBtn').classList.remove('hidden');
   renderGame(game, false);
 };
+window.onSiteStatus = down => { $('siteBar').classList.toggle('hidden', !down); };
 window.onGameEnd = () => {
   $('dot').classList.remove('live');
   $('statusText').textContent = '대기 중 — 마지막 결과를 보여주고 있어요';
@@ -910,6 +913,7 @@ window.addEventListener('pywebviewready', async () => {
   $('onTop').checked = !!st.on_top;
   $('ver').textContent = await api.get_version();
   renderSaved(st.saved);
+  window.onSiteStatus(!!st.site_down);
   if(st.game){ window.onGameResult(st.game); }
 });
 </script>

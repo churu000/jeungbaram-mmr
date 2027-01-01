@@ -429,7 +429,8 @@ FILL_JS = FIND_TABLE + """
 READ_JS = FIND_TABLE + """
 (function(){
   var t=__mmrTable();
-  if(!t) return JSON.stringify({changed:false,rows:[]});
+  var err=document.body.innerText.indexOf('못 받았습니다')>=0;
+  if(!t) return JSON.stringify({changed:false,rows:[],err:err});
   var heads=Array.prototype.slice.call(t.querySelectorAll('th')).map(function(h){return h.innerText.trim();});
   function col(word){for(var i=0;i<heads.length;i++){if(heads[i].indexOf(word)>=0)return i;}return -1;}
   var idx={rank:col('순위'),name:col('닉네임'),champ:col('챔피언'),mmr:col('MMR')};
@@ -448,15 +449,30 @@ READ_JS = FIND_TABLE + """
     rows.push({rank:cell(idx.rank),name:cell(idx.name),champ:cell(idx.champ),mmr:cell(idx.mmr),
                tier:timg?(timg.alt||timg.title||''):''});
   });
-  return JSON.stringify({changed:t.innerText!==window.__mmrBefore,rows:rows});
+  return JSON.stringify({changed:t.innerText!==window.__mmrBefore,rows:rows,err:err});
 })()
 """
+
+
+SITE_DOWN_MSG = "칼바람 분석기 조회가 안 되고 있어요. 사이트가 복구되면 자동으로 다시 돼요."
 
 
 class SiteLookup:
     def __init__(self):
         self.window = None
         self.lock = threading.Lock()
+        self.down = False          # 사이트가 결과를 못 주는 중인지
+        self.on_status = None      # 상태가 바뀌면 화면에 알림
+
+    def _set_down(self, down):
+        if down != self.down:
+            self.down = down
+            log("[사이트] " + ("칼바람 분석기 조회 실패 - 사이트 문제로 보임" if down else "칼바람 분석기 조회 복구"))
+            if self.on_status:
+                try:
+                    self.on_status(down)
+                except Exception:
+                    pass
 
     def _eval(self, js):
         return self.window.evaluate_js(js)
@@ -478,7 +494,7 @@ class SiteLookup:
                 raise RuntimeError("칼바람 분석기 사이트를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.")
 
             wanted = {norm(n) for n in names}
-            rows, last, stable, start = [], None, 0, time.time()
+            rows, last, stable, start, site_err = [], None, 0, time.time(), False
             while time.time() - start < 12:
                 time.sleep(0.4)
                 try:
@@ -486,6 +502,9 @@ class SiteLookup:
                 except Exception:
                     continue
                 rows = res.get("rows", [])
+                site_err = bool(res.get("err")) and not rows
+                if site_err and time.time() - start > 3:
+                    break
                 got = {norm(r["name"]) for r in rows}
                 ready = res.get("changed") or (time.time() - start > 3 and wanted <= got)
                 if ready and rows:
@@ -493,6 +512,12 @@ class SiteLookup:
                     if stable >= 1:
                         break
                 last = rows
+
+            if not rows:
+                # 결과 표가 아예 안 나옴 = 사이트 쪽 문제. '못 찾음'으로 저장하지 않고 오류로 알림
+                self._set_down(True)
+                raise RuntimeError(SITE_DOWN_MSG)
+            self._set_down(False)
 
         by_name = {norm(r["name"]): r for r in rows}
         out = []
@@ -1219,7 +1244,8 @@ class MyMmr:
             g = next((x for x in (acc or {}).get("games", []) if x.get("id") == gid), None)
         if not g:
             return None
-        if g.get("mmrs") and len(g["mmrs"]) >= 2:
+        # 사이트 고장 때 전부 '못 찾음'으로 저장된 판은 다시 조회
+        if g.get("mmrs") and len(g["mmrs"]) >= 2 and any(v.get("found") for v in g["mmrs"].values()):
             return self._view_game(g)
         names = [p["name"] for p in g.get("allies", []) + g.get("enemies", []) if p.get("name")]
         names.append(acc["id"])
@@ -1272,6 +1298,7 @@ class Api:
         self._refreshed = False
         self._lcu = Lcu()
         self._game_lock = threading.Lock()
+        site.on_status = lambda down: self._push("onSiteStatus", down)
 
     # 화면 -> 파이썬
     def init(self):
@@ -1280,7 +1307,8 @@ class Api:
             threading.Thread(target=self._refresh_saved_tiers, daemon=True).start()
         return {"saved": self._store.saved_sorted(),
                 "on_top": self._store.data.get("on_top", False),
-                "game": self._game}
+                "game": self._game,
+                "site_down": self._site.down}
 
     def search(self, text):
         names = parse_names(text)
@@ -1289,7 +1317,8 @@ class Api:
         try:
             results = self._site.lookup(names)
         except Exception as e:
-            log(traceback.format_exc())
+            if str(e) != SITE_DOWN_MSG:
+                log(traceback.format_exc())
             return {"error": str(e)}
         for r in results:  # 직접 검색한 아이디는 자동 저장
             self._store.upsert(r)
@@ -1454,7 +1483,8 @@ class Api:
                     self._fill_from_cache(game)
                 game["error"] = ""
             except Exception as e:
-                log(traceback.format_exc())
+                if str(e) != SITE_DOWN_MSG:
+                    log(traceback.format_exc())
                 game["error"] = str(e)
             for p in game["players"]:
                 if not p.get("hidden"):
