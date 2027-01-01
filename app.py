@@ -295,6 +295,26 @@ class Lcu:
             self.port = None  # 클라이언트 재시작 등 -> 다음에 다시 연결
             raise
 
+    def post(self, path):
+        """클라이언트 버튼을 누르는 것과 같은 요청 (대기석 교체 등). 실패하면 (False, 이유)"""
+        if not self.port and not self._connect():
+            return False, "롤 클라이언트를 찾지 못했어요"
+        req = urllib.request.Request(f"https://127.0.0.1:{self.port}{path}", data=b"", method="POST",
+                                     headers={"Authorization": self.auth, "Accept": "application/json"})
+        try:
+            with _opener.open(req, timeout=4) as r:
+                r.read()
+            return True, ""
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read().decode("utf-8")).get("message", "")
+            except Exception:
+                msg = ""
+            return False, msg or f"HTTP {e.code}"
+        except Exception as e:
+            self.port = None
+            return False, str(e)
+
     def get_raw(self, path):
         """그림 같은 파일을 그대로 받기"""
         if not self.port and not self._connect():
@@ -369,7 +389,16 @@ class Lcu:
                  | {"has_puuid": bool(p.get("puuid")), "keys": sorted(p.keys())} for p in s.get("myTeam", [])],
                 ensure_ascii=False))
             return None
-        return {"mode": mode, "phase": "champselect", "players": players}
+        # 대기석 (증바람·칼바람): 클라이언트 화면에 보이는 것과 같은 정보
+        my_cid = 0
+        for p in s.get("myTeam", []):
+            if p.get("cellId") == s.get("localPlayerCellId"):
+                my_cid = p.get("championId") or 0
+        bench = [{"id": c.get("championId"), "name": self.champ_name(c.get("championId"))}
+                 for c in s.get("benchChampions", []) if c.get("championId")]
+        return {"mode": mode, "phase": "champselect", "players": players,
+                "bench_enabled": bool(s.get("benchEnabled")), "bench": bench,
+                "my_champ": {"id": my_cid, "name": self.champ_name(my_cid)} if my_cid else None}
 
 
 # ---------------------------------------------------------------- 칼바람 분석기 사이트 조회
@@ -773,6 +802,19 @@ class MyMmr:
         if k not in accs and create:
             accs[k] = {"id": name, "puuid": "", "mmr_history": [], "games": []}
         return accs.get(k)
+
+    def champ_record(self):
+        """챔피언별 내 전적 (모든 계정 합산, 3분 안에 끝난 다시하기 판 제외) -> {챔피언id: [판수, 승수]}"""
+        rec = {}
+        for a in list(self.store.data.get("accounts", {}).values()):
+            for g in list(a.get("games", [])):
+                cid = g.get("champ_id")
+                if not cid or (g.get("dur") or 0) < 180:
+                    continue
+                r = rec.setdefault(cid, [0, 0])
+                r[0] += 1
+                r[1] += 1 if g.get("win") else 0
+        return rec
 
     def _selected(self):
         return self._acc(self.store.data.get("my_id"), create=False)
@@ -1298,6 +1340,22 @@ class Api:
             self._main.on_top = bool(value)
         return bool(value)
 
+    def bench_swap(self, cid):
+        """대기석 챔피언과 내 챔피언 바꾸기 - 클라이언트에서 대기석 챔피언을 누르는 것과 같음.
+        클라이언트가 허락하지 않으면(대기 시간 등) 그대로 실패를 알려주고 다시 시도하지 않음"""
+        try:
+            cid = int(cid)
+        except Exception:
+            return {"ok": False, "msg": "잘못된 챔피언"}
+        g = self._game or {}
+        if g.get("phase") != "champselect" or cid not in [b["id"] for b in g.get("bench") or []]:
+            return {"ok": False, "msg": "지금 대기석에 없는 챔피언이에요"}
+        ok, msg = self._lcu.post(f"/lol-champ-select/v1/session/bench/swap/{cid}")
+        if not ok:
+            log(f"[대기석] 교체 실패 {cid}: {msg}")
+            return {"ok": False, "msg": "지금은 바꿀 수 없어요. 클라이언트에서 직접 눌러 보세요."}
+        return {"ok": True, "msg": ""}
+
     def refresh_game(self):
         if self._game:
             threading.Thread(target=self._lookup_game, args=(self._game, True), daemon=True).start()
@@ -1360,7 +1418,12 @@ class Api:
         except Exception:
             pass
         try:
-            return self._lcu.read_champ_select()
+            g = self._lcu.read_champ_select()
+            if g and self._my:
+                rec = self._my.champ_record()
+                ids = [b["id"] for b in g.get("bench", [])] + ([g["my_champ"]["id"]] if g.get("my_champ") else [])
+                g["records"] = {str(i): rec.get(i, [0, 0]) for i in ids}
+            return g
         except Exception as e:
             if not isinstance(e, ConnectionError):
                 self._lcu.diag(f"픽창 읽기 오류: {type(e).__name__}: {e}")
@@ -1372,7 +1435,8 @@ class Api:
             game = self._read_any()
             if game:
                 key = (game["phase"],) + tuple(sorted(norm(p["name"]) for p in game["players"]))
-                champs = tuple(p["champ"] for p in game["players"])
+                champs = tuple(p["champ"] for p in game["players"]) + \
+                    tuple(b["id"] for b in game.get("bench", [])) + ((game.get("my_champ") or {}).get("id"),)
                 if key != last_key:
                     last_key, last_champs, active = key, champs, True
                     self._game = game
@@ -1383,6 +1447,8 @@ class Api:
                     by = {norm(p["name"]): p["champ"] for p in game["players"]}
                     for p in self._game["players"]:
                         p["champ"] = by.get(norm(p["name"]), p["champ"])
+                    for k in ("bench", "bench_enabled", "my_champ", "records"):
+                        self._game[k] = game.get(k)
                     self._push("onGameResult", self._game)
             elif active:
                 was_ingame = bool(last_key) and last_key[0] == "ingame"

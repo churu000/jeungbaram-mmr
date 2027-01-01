@@ -33,6 +33,18 @@
   .team.ally .team-head{border-left:3px solid var(--ally)}
   .team.enemy .team-head{border-left:3px solid var(--enemy)}
   .avg{color:var(--gold)}
+  .bench{background:var(--panel);border-radius:8px;margin-bottom:10px;overflow:hidden}
+  .bench .team-head{border-left:3px solid var(--gold)}
+  .bench-list{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px}
+  .bc{display:flex;flex-direction:column;align-items:center;width:64px;padding:5px 2px;border-radius:6px;border:1px solid var(--line);background:transparent;color:var(--text);cursor:pointer;font:inherit}
+  .bc:hover{border-color:var(--gold)}
+  .bc.mine{cursor:default;border-color:var(--gold);background:#2a2410}
+  .bc.busy{opacity:.5;pointer-events:none}
+  .bc img.ic{width:40px;height:40px;border-radius:6px}
+  .bc .bn{font-size:11px;max-width:60px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px}
+  .bc .br{font-size:10px;color:var(--muted)}
+  .bc .br.hi{color:var(--ally)} .bc .br.lo{color:var(--enemy)}
+  .bench-msg{padding:0 10px 8px;font-size:11px;color:var(--muted)}
   .row{display:grid;grid-template-columns:78px 1fr auto;gap:8px;align-items:center;padding:6px 10px;border-top:1px solid var(--line)}
   .row.me{background:#232838}
   .champ{color:var(--sub);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -331,10 +343,43 @@ function renderGame(game, loading){
   const enemyHtml = pick
     ? `<div class="team enemy"><div class="team-head"><span>상대 팀</span></div><div class="empty" style="padding:14px 0">게임이 시작되면 자동으로 표시돼요</div></div>`
     : teamHtml('상대 팀','enemy',enemy,loading);
-  $('gameBox').innerHTML = teamHtml('우리 팀','ally',ally,loading) + diff + enemyHtml;
+  $('gameBox').innerHTML = teamHtml('우리 팀','ally',ally,loading) + (pick ? benchHtml(game) : '') + diff + enemyHtml;
+  fillIcons($('gameBox'));
   $('gameErr').classList.toggle('hidden', !game.error);
   $('gameErr').textContent = game.error || '';
 }
+/* 대기석: 내 승률(모든 계정 합산) + 눌러서 교체 */
+let BENCH_MSG = '';
+function recHtml(r){
+  const [n, w] = r || [0, 0];
+  if(!n) return '<span class="br">기록 없음</span>';
+  const p = Math.round(w / n * 100);
+  const cls = n >= 3 ? (p >= 60 ? 'hi' : p < 45 ? 'lo' : '') : '';
+  return `<span class="br ${cls}" title="${n}판 ${w}승 ${n-w}패">${n}전 ${w}승 · ${p}%</span>`;
+}
+function benchCard(c, rec, mine){
+  return `<button class="bc ${mine?'mine':''}" ${mine?'disabled':`data-cid="${c.id}"`} title="${esc(c.name)}${mine?' (지금 내 챔피언)':' — 눌러서 교체'}">
+    ${ic('c:'+c.id, c.name, '')}<span class="bn">${mine?'나: ':''}${esc(c.name)}</span>${recHtml(rec)}</button>`;
+}
+function benchHtml(game){
+  if(!game.bench_enabled) return '';
+  const rec = game.records || {};
+  const mine = game.my_champ ? benchCard(game.my_champ, rec[game.my_champ.id], true) : '';
+  const list = (game.bench || []).map(c => benchCard(c, rec[c.id], false)).join('');
+  return `<div class="bench"><div class="team-head"><span>대기석 · 눌러서 교체</span><span class="muted">내 승률 (모든 계정)</span></div>
+    <div class="bench-list">${mine}${list || '<span class="muted" style="padding:6px 0">대기석이 비어 있어요</span>'}</div>
+    <div class="bench-msg" id="benchMsg">${esc(BENCH_MSG)}</div></div>`;
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('.bc[data-cid]');
+  if(!b) return;
+  b.classList.add('busy');
+  const r = await api.bench_swap(Number(b.dataset.cid));
+  BENCH_MSG = r.ok ? '' : r.msg;
+  const m = $('benchMsg'); if(m) m.textContent = BENCH_MSG;
+  b.classList.remove('busy');
+  if(r.ok) setTimeout(() => { BENCH_MSG = ''; }, 100);
+});
 const MODE_NAMES = {KIWI:'증바람', ARAM:'칼바람', CLASSIC:'소환사의 협곡', CHERRY:'아레나', URF:'우르프'};
 function phaseLabel(game){
   const m = MODE_NAMES[game.mode] || game.mode;
