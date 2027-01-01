@@ -228,6 +228,7 @@ class Lcu:
         self.port = None
         self.auth = None
         self.champs = {}
+        self.roles = {}   # 챔피언id -> 라이엇 분류 첫 번째 (tank, support, mage, marksman, fighter, assassin)
         self._last_search = 0
         self._diag_seen = set()
 
@@ -336,6 +337,7 @@ class Lcu:
             try:
                 for c in self.get("/lol-game-data/assets/v1/champion-summary.json"):
                     self.champs[c["id"]] = c.get("name", "")
+                    self.roles[c["id"]] = (c.get("roles") or [""])[0]
             except Exception:
                 pass
         return self.champs.get(cid, "")
@@ -815,6 +817,57 @@ class MyMmr:
                 r[0] += 1
                 r[1] += 1 if g.get("win") else 0
         return rec
+
+    ROLE_KO = {"support": "인챈터", "tank": "탱커", "mage": "메이지",
+               "marksman": "딜러", "fighter": "딜러", "assassin": "딜러"}
+    ROLE_TIP = {"인챈터": "앞에 나서지 말고 뒤에서 살아남기. 딜은 신경 안 써도 돼요.",
+                "탱커": "많이 맞아주되 죽지는 않기. 한타를 빨리 열어 게임을 짧게.",
+                "메이지": "안전한 거리에서 딜 넣기. 죽지 않는 게 먼저예요.",
+                "딜러": "한타에 같이 들어가기. 혼자 앞서 나가 죽지 않기."}
+
+    def champ_tips(self, ids, roles):
+        """챔피언별 목표치 - 내가 이긴 판들의 평균 성적. 칼바람 분석기 점수를 계산하는 게 아니라 참고용 목표.
+        그 챔피언으로 이긴 판이 3판 이상이면 챔피언 기준, 아니면 같은 역할군 기준"""
+        def deaths(g):
+            try:
+                return int(str(g.get("kda", "")).split("/")[1])
+            except Exception:
+                return None
+        games = [g for a in list(self.store.data.get("accounts", {}).values()) for g in list(a.get("games", []))
+                 if g.get("champ_id") and (g.get("dur") or 0) >= 180]
+        role_of = lambda cid: self.ROLE_KO.get(roles.get(cid, ""), "")
+        mean = lambda xs: sum(xs) / len(xs) if xs else None
+        out = {}
+        for cid in ids:
+            role = role_of(cid)
+            if not role:
+                continue
+            mine = [g for g in games if g["champ_id"] == cid]
+            pool, basis = mine, self.lcu.champ_name(cid)
+            if sum(1 for g in mine if g.get("win")) < 3:
+                pool, basis = [g for g in games if role_of(g["champ_id"]) == role], role
+            W = [g for g in pool if g.get("win")]
+            L = [g for g in pool if not g.get("win")]
+            tip = {"role": role, "tip": self.ROLE_TIP[role], "lines": [], "basis": ""}
+            if len(W) >= 2:
+                im = lambda xs, k: mean([(g.get("impact") or {}).get(k) for g in xs if (g.get("impact") or {}).get(k) is not None])
+                dw = mean([d for d in map(deaths, W) if d is not None])
+                dl = mean([d for d in map(deaths, L) if d is not None])
+                if dw is not None:
+                    tip["lines"].append(f"데스 {round(dw)} 이하" + (f" (진 판은 평균 {round(dl)})" if dl is not None else ""))
+                if role == "인챈터" and im(W, "taken") is not None:
+                    tip["lines"].append(f"받은 피해 팀의 {round(im(W, 'taken'))}% 정도로 낮게")
+                elif role == "탱커" and im(W, "taken") is not None:
+                    tip["lines"].append(f"받은 피해 팀의 {round(im(W, 'taken'))}% 이상 맡기")
+                elif im(W, "dmg") is not None:
+                    tip["lines"].append(f"딜 비중 {round(im(W, 'dmg'))}% 이상")
+                if role == "딜러" and im(W, "kp") is not None:
+                    tip["lines"].append(f"킬 관여 {round(im(W, 'kp'))}% 이상")
+                tip["basis"] = f"{basis} 이긴 판 {len(W)}판 평균"
+            else:
+                tip["basis"] = f"{role} 기록이 아직 적어요"
+            out[str(cid)] = tip
+        return out
 
     def _selected(self):
         return self._acc(self.store.data.get("my_id"), create=False)
@@ -1423,6 +1476,7 @@ class Api:
                 rec = self._my.champ_record()
                 ids = [b["id"] for b in g.get("bench", [])] + ([g["my_champ"]["id"]] if g.get("my_champ") else [])
                 g["records"] = {str(i): rec.get(i, [0, 0]) for i in ids}
+                g["tips"] = self._my.champ_tips(ids, self._lcu.roles)
             return g
         except Exception as e:
             if not isinstance(e, ConnectionError):
@@ -1447,7 +1501,7 @@ class Api:
                     by = {norm(p["name"]): p["champ"] for p in game["players"]}
                     for p in self._game["players"]:
                         p["champ"] = by.get(norm(p["name"]), p["champ"])
-                    for k in ("bench", "bench_enabled", "my_champ", "records"):
+                    for k in ("bench", "bench_enabled", "my_champ", "records", "tips"):
                         self._game[k] = game.get(k)
                     self._push("onGameResult", self._game)
             elif active:

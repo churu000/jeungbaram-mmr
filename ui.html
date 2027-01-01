@@ -38,12 +38,17 @@
   .bench-list{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px}
   .bc{display:flex;flex-direction:column;align-items:center;width:64px;padding:5px 2px;border-radius:6px;border:1px solid var(--line);background:transparent;color:var(--text);cursor:pointer;font:inherit}
   .bc:hover{border-color:var(--gold)}
-  .bc.mine{cursor:default;border-color:var(--gold);background:#2a2410}
+  .bc.mine{cursor:help;border-color:var(--gold);background:#2a2410}
   .bc.busy{opacity:.5;pointer-events:none}
   .bc img.ic{width:40px;height:40px;border-radius:6px}
   .bc .bn{font-size:11px;max-width:60px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px}
-  .bc .br{font-size:10px;color:var(--muted)}
+  .bc .br{font-size:10px;color:var(--muted);text-align:center;line-height:1.3}
   .bc .br.hi{color:var(--ally)} .bc .br.lo{color:var(--enemy)}
+  .tipbox{margin:0 10px 8px;padding:8px 10px;border-radius:6px;background:#1c1f26;border:1px solid var(--line);font-size:12px;line-height:1.5}
+  .tipbox:empty{display:none}
+  .tipbox .tt{font-weight:bold;color:var(--gold)}
+  .tipbox ul{margin:4px 0 2px 16px;padding:0}
+  .tipbox .tb{font-size:10px;color:var(--muted)}
   .bench-msg{padding:0 10px 8px;font-size:11px;color:var(--muted)}
   .row{display:grid;grid-template-columns:78px 1fr auto;gap:8px;align-items:center;padding:6px 10px;border-top:1px solid var(--line)}
   .row.me{background:#232838}
@@ -330,6 +335,7 @@ function teamHtml(title, cls, players, loading){
 }
 function renderGame(game, loading){
   if(!game){ return; }
+  LAST_GAME = game;
   const ally = game.players.filter(p => p.ally), enemy = game.players.filter(p => !p.ally);
   let diff = '';
   if(!loading){
@@ -355,11 +361,21 @@ function recHtml(r){
   if(!n) return '<span class="br">기록 없음</span>';
   const p = Math.round(w / n * 100);
   const cls = n >= 3 ? (p >= 60 ? 'hi' : p < 45 ? 'lo' : '') : '';
-  return `<span class="br ${cls}" title="${n}판 ${w}승 ${n-w}패">${n}전 ${w}승 · ${p}%</span>`;
+  return `<span class="br ${cls}" title="${n}판 ${w}승 ${n-w}패"><b>${p}%</b><br>${n}전 ${w}승</span>`;
 }
 function benchCard(c, rec, mine){
-  return `<button class="bc ${mine?'mine':''}" ${mine?'disabled':`data-cid="${c.id}"`} title="${esc(c.name)}${mine?' (지금 내 챔피언)':' — 눌러서 교체'}">
+  return `<button class="bc ${mine?'mine':''}" data-tid="${c.id}" ${mine?'':`data-cid="${c.id}"`} title="${esc(c.name)}${mine?' (지금 내 챔피언)':' — 눌러서 교체'}">
     ${ic('c:'+c.id, c.name, '')}<span class="bn">${mine?'나: ':''}${esc(c.name)}</span>${recHtml(rec)}</button>`;
+}
+let TIP_ID = null, LAST_GAME = null;   // 마우스를 올린 챔피언 (없으면 지금 내 챔피언)
+function tipHtml(game){
+  const all = (game.bench || []).concat(game.my_champ ? [game.my_champ] : []);
+  const id = all.some(c => c.id === TIP_ID) ? TIP_ID : (game.my_champ || {}).id;
+  const c = all.find(x => x.id === id), t = (game.tips || {})[id];
+  if(!c || !t) return '';
+  const lines = (t.lines || []).map(x => `<li>${esc(x)}</li>`).join('');
+  return `<div class="tt">${esc(c.name)} · ${esc(t.role)}</div><div>${esc(t.tip)}</div>${lines ? `<ul>${lines}</ul>` : ''}
+    <div class="tb">내가 ${esc(t.basis)} · 칼바람 분석기 점수 계산이 아닌 참고용 목표예요</div>`;
 }
 function benchHtml(game){
   if(!game.bench_enabled) return '';
@@ -368,8 +384,15 @@ function benchHtml(game){
   const list = (game.bench || []).map(c => benchCard(c, rec[c.id], false)).join('');
   return `<div class="bench"><div class="team-head"><span>대기석 · 눌러서 교체</span><span class="muted">내 승률 (모든 계정)</span></div>
     <div class="bench-list">${mine}${list || '<span class="muted" style="padding:6px 0">대기석이 비어 있어요</span>'}</div>
+    <div class="tipbox" id="tipBox">${tipHtml(game)}</div>
     <div class="bench-msg" id="benchMsg">${esc(BENCH_MSG)}</div></div>`;
 }
+document.addEventListener('mouseover', e => {
+  const b = e.target.closest('.bc[data-tid]');
+  if(!b || Number(b.dataset.tid) === TIP_ID || !LAST_GAME) return;
+  TIP_ID = Number(b.dataset.tid);
+  const box = $('tipBox'); if(box) box.innerHTML = tipHtml(LAST_GAME);
+});
 document.addEventListener('click', async e => {
   const b = e.target.closest('.bc[data-cid]');
   if(!b) return;
